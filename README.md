@@ -65,7 +65,8 @@ Swagger: http://127.0.0.1:8000/docs
 ```powershell
 cd frontend
 npm install
-npm run dev                   # http://localhost:5173 (proxy /api -> :8000)
+npm install-scripts approve esbuild   # дозволити postinstall esbuild (npm >= 11)
+npm run dev                   # http://127.0.0.1:5273 (proxy /api -> :8000)
 ```
 
 ### Тести
@@ -85,7 +86,7 @@ cd backend
 
 ## Roadmap
 
-- **PHASE 1 — Foundation** ✅ структура, конфіг, БД, auth, health/system/settings API, UI-скелет
+- **PHASE 1 — Foundation** ✅ структура, конфіг, БД, auth, health/system/settings API, UI-скелет (порт 5273)
 - **PHASE 2 — Binance Integration** — REST клієнт, баланс, котирування, klines, WebSocket
 - **PHASE 3 — Trading Engine** — scanner, indicators, strategy, Signal Score, risk, portfolio, executor
 - **PHASE 4 — Backtesting** — історичні тести з комісіями/прослизанням, метрики
