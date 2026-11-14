@@ -1,10 +1,14 @@
 # PROJECT STATUS — AI Spot Trader
 
-> Оновлено: 2026-11-14 · Поточний етап: **PHASE 1 ✅ завершено** → PHASE 2 (Binance Integration) наступна
+> Оновлено: 2026-11-14 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ завершено** → PHASE 3 (Trading Engine) наступна
 
 ## Поточний етап
 
-**PHASE 1 — Foundation: ЗАВЕРШЕНО, тести проходять, backend + frontend працюють локально.**
+**PHASE 2 — Binance Integration: ЗАВЕРШЕНО.** Реальні дані підтверджені:
+ping/time/24h-ticker/klines/exchangeInfo працюють, WebSocket kline-стрім підключено
+(10 пар), REST-клієнт покритий тестами через MockTransport. Жодних угод не виконується.
+
+**PHASE 1 — Foundation: ЗАВЕРШЕНО.**
 
 ## Створені файли
 
@@ -65,20 +69,40 @@ README.md, PROJECT_STATUS.md, .gitignore
 
 ## Результати тестів
 
-- Backend: **26 passed** (`pytest`, ~5с) — health, auth flow, settings CRUD + валідація, models persistence, SecretFilter, config SecretStr.
-- Frontend: `tsc --noEmit` **без помилок**; E2E у браузері: setup → login → dashboard (реальні дані з /api/system/status) → settings save → success banner. Console errors: 0.
+- Backend: **37 passed** (`pytest`, ~8с) — Phase 1 (health/auth/settings/models/logging) + Phase 2 (клієнт: HMAC-підпис, retry, rate-limit, klines→DataFrame, фільтри LOT_SIZE/PRICE_FILTER/NOTIONAL; candle cache TTL; market API).
+- Live-перевірка (без угод): ping 200 (~297ms), BTCUSDT price 65117+, top-5 за обсягом, filters BTCUSDT (step 1e-05, tick 0.01, minNotional 5), 10 real 5m-свічок, WS connected (10 streams).
+- Frontend: `tsc --noEmit` без помилок; E2E: setup → login → dashboard → settings save. Console errors: 0.
 
 ## Виявлені й виправлені проблеми
 
 1. SQLAlchemy 2.1 потребує `greenlet` → `sqlalchemy[asyncio]` у requirements.
-2. pytest збирає тест-модулі до фікстур → env-override перенесено на рівень імпорту conftest (інакше Settings() читав .env з порожніми ключами).
-3. Port 5173 заблокований на цій машині (EACCES на ::1 та 127.0.0.1) → vite dev на **port 5273** (5173 залишено у CORS для інших машин).
-4. esbuild postinstall заблокований npm allow-scripts → `npm install-scripts approve esbuild` + rebuild.
+2. pytest збирає тест-модулі до фікстур → env-override перенесено на рівень імпорту conftest.
+3. Port 5173 заблокований на цій машині (EACCES) → vite dev на **port 5273**.
+4. esbuild postinstall заблокований npm allow-scripts → `npm install-scripts approve esbuild`.
+5. httpx двічі енкодував pre-encoded query (`symbols`) → params тепер передаються напряму в httpx (один рівень енкодингу); Binance вимагає формат `["BTCUSDT",...]` з лапками.
+6. FastAPI: параметр без default після параметра з default → SyntaxError; переупорядковано (`_user: CurrentUser` першим).
 
-## Наступні завдання (PHASE 2 — Binance Integration)
+## Створені файли (PHASE 2)
 
-1. `app/exchange/client.py`: власний async REST-клієнт Binance на httpx (публічні + signed ендпоінти, HMAC, retry/backoff, timeouts) — повністю покривається тестами через httpx.MockTransport.
-2. ExchangeInfo-фільтри: LOT_SIZE, PRICE_FILTER, NOTIONAL, tickSize/stepSize.
-3. Klines-завантаження + нормалізація; 24h ticker; баланс акаунта.
-4. WebSocket market streams (власний менеджер на websockets: reconnect + backoff + ping).
-5. `/api/market/*` ендпоінти + live smoke-тест публічних даних (без угод).
+```
+backend/app/exchange/client.py   # REST v3: ping/time/exchangeInfo/klines/ticker/price/account, HMAC, retry/backoff, RateLimit/Unavailable/APIError
+backend/app/exchange/filters.py  # SymbolInfo, LOT_SIZE/PRICE_FILTER/NOTIONAL parsing, validate_and_round_quantity/price/notional
+backend/app/market/data.py       # CandleCache (TTL-рест), KlineStream (websockets, reconnect+backoff), MarketDataService
+backend/app/services/runtime.py  # process-wide singleton (market data, binance_online)
+backend/app/api/market.py        # /api/market/status|ticker|price|top|filters|candles
+backend/app/api/account.py       # /api/account/balances (signed, 400 без ключів)
+backend/tests/test_exchange_client.py, test_market_api.py
+```
+
+main.py: lifespan створює MarketDataService, перевіряє Binance, запускає WS-стрім для топ-10 USDT-пар; graceful shutdown закриває WS+REST.
+
+## Наступні завдання (PHASE 3 — Trading Engine)
+
+1. `app/market/indicators.py`: власні реалізації EMA 9/21/50/200, RSI 14, MACD, ATR 14, Bollinger Bands, VWAP, Volume SMA (+ юніт-тести на еталонних значеннях).
+2. `app/market/scanner.py`: фільтр USDT-пар за ліквідністю/волатильністю/аномаліями, оновлення watchlist.
+3. `app/strategy/engine.py`: багатофакторний Signal Score (0–100: тренд 25, імпульс 20, обсяг 15, RSI 10, MACD 10, HTF 20) + опис причини (reason).
+4. `app/risk/manager.py`: position sizing через SL, денний ліміт збитку, max просадка, RR≥1:2, резерв, комісії+slippage у математиці, блокування небезпечних угод.
+5. `app/portfolio/manager.py`: USDT/активи, realized/unrealized PnL, equity snapshots.
+6. `app/trading/paper.py` + `app/trading/executor.py`: Paper Engine (реальні ціни, комісії, slippage), відкриття/закриття позицій, SL/TP/trailing.
+7. API: /api/bot/start|stop|emergency|status, /api/positions, /api/trades, /api/signals.
+8. Тести: risk manager (критично), paper engine (комісії/часткове виконання), indicators vs еталони, повний цикл сигналу.
