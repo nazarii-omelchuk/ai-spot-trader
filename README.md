@@ -1,0 +1,96 @@
+# AI Spot Trader
+
+Автоматизований трейдинг-термінал для **Binance Spot** з веб-дашбордом,
+ризик-менеджментом, Paper Trading та backtesting.
+
+> ⚠️ **Дисклеймер.** Криптотрейдинг пов'язаний з ризиком повної втрати коштів.
+> Проєкт **не гарантує прибуток**. За замовчуванням увімкнено Paper Trading
+> (симуляція на реальних ринкових даних). Live Trading вимкнено та потребує
+> явного підтвердження користувача (PHASE 7). Заборонено: Futures, Margin,
+> Leverage, Short, неконтрольований Martingale.
+
+## Технологічний стек
+
+| Шар | Технології |
+|---|---|
+| Backend | Python 3.12, FastAPI, asyncio, SQLAlchemy 2 + SQLite (готово до PostgreSQL), pandas/numpy |
+| Exchange | Binance REST API v3 (spot), WebSocket market streams |
+| Frontend | React 18, TypeScript, Vite, Tailwind CSS, Lightweight Charts |
+| Інфраструктура | Локальний запуск на Windows 10/11, Docker — опційно |
+
+## Структура проєкту
+
+```
+ai-spot-trader/
+├── backend/
+│   ├── app/
+│   │   ├── main.py            # FastAPI app factory + lifespan
+│   │   ├── config.py          # pydantic-settings (.env), SecretStr для ключів
+│   │   ├── database.py        # async engine/session (aiosqlite)
+│   │   ├── models.py          # ORM: trades, positions, signals, snapshots, errors
+│   │   ├── schemas.py         # Pydantic моделі API
+│   │   ├── core/              # security (PBKDF2), logging з редагуванням секретів
+│   │   ├── services/          # settings/state persistence
+│   │   ├── api/               # REST: auth, health, system, settings
+│   │   ├── exchange/          # PHASE 2: Binance REST/WS клієнт
+│   │   ├── market/            # PHASE 2/3: свічки, індикатори, сканер
+│   │   ├── strategy/          # PHASE 3: Strategy Engine + Signal Score
+│   │   ├── risk/              # PHASE 3: Risk Manager
+│   │   ├── portfolio/         # PHASE 3: Portfolio Manager
+│   │   ├── trading/           # PHASE 3/5: Executor, Paper Engine, Bot Runner
+│   │   ├── backtest/          # PHASE 4: Backtesting Engine
+│   │   └── ai/                # PHASE 6+: AI-аналітика
+│   └── tests/                 # pytest (async, без реальних угод)
+├── frontend/                  # React + TS + Vite + Tailwind (темний термінал)
+├── PROJECT_STATUS.md          # живий статус реалізації
+└── README.md
+```
+
+## Швидкий старт (Windows)
+
+### Backend
+
+```powershell
+cd backend
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+copy .env.example .env        # заповнити BINANCE_API_KEY/SECRET для live-даних акаунта
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Swagger: http://127.0.0.1:8000/docs
+
+### Frontend
+
+```powershell
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173 (proxy /api -> :8000)
+```
+
+### Тести
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m pytest
+```
+
+## Безпека
+
+- API-ключі — тільки в `backend/.env` (не коммітиться), поля `SecretStr`.
+- Логічно: ключ Binance з правами **Read + Spot Trading** без Withdrawals, IP whitelist.
+- Локальна авторизація дашборду: PBKDF2-хеш пароля, bearer-сесії з TTL.
+- `SecretFilter` у логуванні редагує ключі/секрети з будь-яких лог-записів.
+- Live Trading вимкнено за замовчуванням (`LIVE_TRADING_ENABLED=false`).
+
+## Roadmap
+
+- **PHASE 1 — Foundation** ✅ структура, конфіг, БД, auth, health/system/settings API, UI-скелет
+- **PHASE 2 — Binance Integration** — REST клієнт, баланс, котирування, klines, WebSocket
+- **PHASE 3 — Trading Engine** — scanner, indicators, strategy, Signal Score, risk, portfolio, executor
+- **PHASE 4 — Backtesting** — історичні тести з комісіями/прослизанням, метрики
+- **PHASE 5 — Paper Trading** — симуляція 24/7 на реальних даних, відновлення після рестарту
+- **PHASE 6 — Dashboard** — повний UI: графіки, позиції, історія, сканер, керування ботом
+- **PHASE 7 — Live Trading** — тільки після тестів + явного підтвердження користувача
+
+Актуальний стан: [PROJECT_STATUS.md](PROJECT_STATUS.md)
