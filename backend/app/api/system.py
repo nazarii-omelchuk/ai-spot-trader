@@ -11,6 +11,7 @@ from app.api.deps import CurrentUser, DBSession
 from app.config import settings
 from app.models import BotState
 from app.schemas import BotStateResponse, SystemStatusResponse
+from app.services import runtime
 from app.services.settings import get_bot_state
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -44,6 +45,7 @@ async def system_status(db: DBSession, _user: CurrentUser) -> SystemStatusRespon
             last_error_at=_iso(state.last_error_at),
         ),
         binance_configured=settings.binance_configured,
+        binance_online=runtime.is_binance_online(),
         paper_mode=settings.paper_mode,
         live_trading_enabled=settings.live_trading_enabled,
     )

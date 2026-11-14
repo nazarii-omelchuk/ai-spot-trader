@@ -9,13 +9,39 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import auth, health, settings as settings_api, system
+from app.api import account, auth, health, market, settings as settings_api, system
 from app.config import settings
 from app.core.logging import setup_logging
 from app.database import SessionLocal, dispose_db, init_db
+from app.market.data import MarketDataService
+from app.services import runtime
 from app.services.settings import ensure_defaults
 
 logger = logging.getLogger(__name__)
+
+
+async def _init_market_data() -> None:
+    """Create the market data service and (best effort) start the WS price feed."""
+    md = MarketDataService.create()
+    runtime.set_market_data(md)
+    try:
+        await md.rest.ping()
+        runtime.set_binance_online(True)
+        logger.info("Binance API reachable")
+    except Exception as exc:  # noqa: BLE001 — startup must not fail offline
+        runtime.set_binance_online(False)
+        logger.warning("Binance API unreachable at startup: %s", exc)
+        return
+    try:
+        top = await md.rest.ticker_24h()
+        usdt = [t.symbol for t in top if t.symbol.endswith("USDT")]
+        usdt.sort(key=lambda s: next(t.quote_volume for t in top if t.symbol == s), reverse=True)
+        watch = usdt[:10]
+        await md.ensure_symbol_infos(watch)
+        await md.start_stream(watch)
+        logger.info("WS kline stream started for %s", watch)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("WS stream not started: %s", exc)
 
 
 @asynccontextmanager
@@ -28,8 +54,12 @@ async def lifespan(_: FastAPI):
     async with SessionLocal() as session:
         await ensure_defaults(session)
     logger.info("Database initialized: %s", settings.database_url.split("@")[-1])
+    await _init_market_data()
     yield
     logger.info("Shutting down")
+    md = runtime._market_data  # noqa: SLF001 — module singleton teardown
+    if md is not None:
+        await md.close()
     await dispose_db()
 
 
@@ -55,6 +85,8 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(system.router)
     app.include_router(settings_api.router)
+    app.include_router(market.router)
+    app.include_router(account.router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:

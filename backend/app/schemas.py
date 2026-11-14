@@ -32,6 +32,7 @@ class SystemStatusResponse(BaseModel):
     database: str
     bot: BotStateResponse
     binance_configured: bool
+    binance_online: bool
     paper_mode: bool
     live_trading_enabled: bool
 
