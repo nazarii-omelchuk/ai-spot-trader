@@ -1,16 +1,19 @@
 # PROJECT STATUS — AI Spot Trader
 
-> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ + PHASE 3 ✅ завершено** → PHASE 4 (Backtesting) наступна
+> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ + PHASE 3 ✅ + PHASE 4 ✅ завершено** → PHASE 5 (Paper 24/7 + Dashboard) наступна
 
 ## Поточний етап
 
-**PHASE 3 — Trading Engine: ЗАВЕРШЕНО.** Повний торговий контур працює в paper-режимі:
-Strategy Score 0–100 (мульти-таймфрейм 5m/15m/1h/4h) → Risk Manager (sizing + гейти) →
-Paper Engine (комісії 10 bps + slippage 5 bps) → SL/TP/trailing → BotRunner (цикл 30с,
-watchlist 50 пар, equity-снапшоти). Emergency stop/flatten/recovery перевірені і тестами,
-і live. Live-перевірка: bot start → running, 8 сигналів записано за ~2 хв (жоден не пройшов
-поріг 70 → позицій не відкрито — консервативна поведінка), emergency stop/flatten/clear/stop — ok.
+**PHASE 4 — Backtesting: ЗАВЕРШЕНО.** Walk-forward рушій на реальних 5m-свічках Binance:
+рішення на закритті бару, fill на відкритті наступного (без lookahead), SL перемагає TP
+в одному барі (песимістично), ті ж `compute_signal` + `RiskManager.position_size` +
+комісії/slippage, що й у live. Результати зберігаються в БД разом із повним payload
+(trades + equity curve). Live-верифікація: BTCUSDT 14 днів (buy-hold −21.2%) →
+ROI −1.6%, max DD 1.6%, 8 угод, PF 0.08 — гейти ризику стримали збитки в даунтренді.
+UI /backtest перевірено в браузері: форма, список прогонів, метрики, equity-графік,
+таблиця угод.
 
+**PHASE 3 — Trading Engine: ЗАВЕРШЕНО.**
 **PHASE 2 — Binance Integration: ЗАВЕРШЕНО.**
 **PHASE 1 — Foundation: ЗАВЕРШЕНО.**
 
@@ -26,77 +29,83 @@ backend/
 │   ├── database.py             # async engine, init_db + SQLite колонкова міграція (initial_risk)
 │   ├── models.py               # + Position.initial_risk (зафіксований ризик для trailing)
 │   ├── market/indicators.py    # власні EMA/RSI/MACD/ATR/BB/VWAP/VolumeSMA (11 тестів)
+│   ├── market/universe.py      # спільний фільтр стабкоїнів (runner/api/market/main)
 │   ├── strategy/engine.py      # compute_signal: score 0-100, аномалії-вето, ATR SL/TP; models.Signal
 │   ├── risk/manager.py         # position_size, RR з комісіями, гейти: позиции/день/просадка/резерв
 │   ├── portfolio/manager.py    # paper-баланс (Setting "portfolio_paper"), summary, equity snapshots
 │   ├── trading/paper.py        # PaperEngine: BUY/SELL fill = price*(1±slippage), фільтри, merge-recovery
 │   ├── trading/manager.py      # TradingManager: SL/TP/trailing (+1R актив., крок 2R), reload_from_db
 │   ├── bot/runner.py           # BotRunner: цикл 30с, watchlist-сканер, сигнали ≥50 → БД, emergency
-│   └── api/bot.py, api/trading.py  # /api/bot/*, /api/positions, /api/trades
-└── tests/                      # 98 тестів pytest (усі зелені, ~15с)
+│   ├── backtest/engine.py      # walk-forward: resample 15m/1h/4h, gates, метрики, equity curve
+│   ├── backtest/service.py     # fetch_5m_history (пагінація по 1000) + run_and_save (BacktestResult)
+│   └── api/bot.py, trading.py, backtest.py  # /api/bot/*, /api/positions, /api/trades, /api/backtest/*
+└── tests/                      # 113 тестів pytest (усі зелені, ~1 хв)
 
-frontend/                       # без змін у PHASE 3 (Dashboard/Settings з PHASE 1-2)
+frontend/
+├── src/pages/Backtest.tsx      # форма прогону, список результатів, метрики, SVG equity, угоди
+└── src/api, types              # backtest-ендпоінти + типи; api.delete у client.ts
 ```
 
-## Реалізовані функції (PHASE 3)
+## Реалізовані функції (PHASE 4)
 
-- **Strategy Engine**: мульти-ТФ аналіз; компоненти score: тренд 25 / імпульс 20 / обсяг 15 /
-  RSI 10 / MACD 10 / HTF 20; аномалії (спайк >4×ATR, ±15%/24h, RSI>90, обсяг >10×SMA) → вето;
-  LONG лише при trend≥15, momentum≥10, RSI<70, score≥70 (min) / 80 (strong); SL = 1.5×ATR, TP = RR 1:2.
-- **Risk Manager**: sizing = (ризик% балансу) / (SL-відстань%), кап на tradeable (резерв 20%);
-  RR-гейт з урахуванням round-trip комісій+slippage; гейти: max 3 позиції, дублікати символів,
-  денний збиток 2%, просадка 10% (через equity-пік), emergency, валідність цін.
-- **Paper Engine**: BUY fill = price×(1+5bps), комісія в базовому активі; SELL fill = price×(1-5bps),
-  комісія в USDT; LOT_SIZE/NOTIONAL фільтри; InsufficientFunds; PnL = net_proceeds - quote_spent.
-- **TradingManager**: SL → close; TP → close; trailing: активується після +1R, стоп = price − 2×R
-  (R зафіксований у `Position.initial_risk`); recovery: `reload_from_db` після рестарту.
-- **BotRunner**: цикл 30с: (1) SL/TP/trailing по відкритих позиціях, (2) watchlist раз на 15 хв
-  (топ-50 USDT за обсягом, без стабкоїнів, мін. обсяг з налаштувань), (3) ротаційний скан 20 пар/цикл,
-  (4) equity-снапшот раз на 5 хв; помилки циклу → ErrorLog, цикл не вмирає; сигнали score≥50 → БД.
-- **API**: POST /api/bot/start|stop|emergency|emergency-clear, GET /api/bot/status;
-  GET /api/positions?status=, POST /api/positions/{id}/close, GET /api/trades.
-- **Безпека**: live-режим заблокований (400 при mode=live без LIVE_TRADING_ENABLED); paper за замовчуванням.
+- **Backtest Engine** (`app/backtest/engine.py`): вхід — один 5m OHLCV-фрейм; 15m/1h/4h
+  ресемплляться всередині (`resample_ohlcv`, label = час відкриття бару). Walk-forward:
+  рішення на закритті бару t, fill на відкритті t+1 (без lookahead); SL/TP по high/low
+  кожного бару, при обох у одному барі SL перемагає (песимістично); геп через стоп →
+  fill = min(open, SL). Trailing як у live: активується після +1R, стоп = close − 2R
+  (R зафіксований). Гейти ризику на єдиній equity-лінії: денний збиток 2%, просадка 10%,
+  одна позиція одночасно. Комісія taker_bps + slippage 5 bps з обох сторін.
+- **Метрики**: ROI %, buy-hold %, кількість угод (wins/losses), win rate, profit factor,
+  avg RR (реалізований), max drawdown, Sharpe (анюйтезований на 5m барах), equity curve
+  (≤500 точок), повний список угод з причинами виходу.
+- **API**: `POST /api/backtest/run` (symbol, days 1–90, every_n_bars 1–60 (дефолт 10 ≈
+  частота live-скану), initial_balance, name), `GET /api/backtest/results` (заголовки
+  без важкого payload), `GET /api/backtest/results/{id}` (повний payload: trades +
+  equity), `DELETE /api/backtest/results/{id}`.
+- **UI /backtest**: форма прогону (пара/дні/N/баланс/назва), таблиця результатів з
+  відкриттям/видаленням, картки метрик, SVG-крива балансу, таблиця угод.
+- **Universe refactor**: спільний `app/market/universe.py` (STABLE_BASES + is_stable_quote)
+  замість дубльованих списків у runner.py, api/market.py, main.py; стартовий WS-watchlist
+  більше не включає стабкоїни (USDC/USD1/RWUSD/BFUSD тощо).
 
-## Результати тестів
+## Результати тестів (PHASE 4)
 
-- Backend: **98 passed** — +61 у PHASE 3: strategy (синтетичні OHLCV-фрейми: uptrend→LONG 73,
-  downtrend/overbought/anomaly/short→NONE), paper engine (точна математика комісій//slippage/PnL,
-  фільтри, insufficient funds), trading manager (SL/TP/trailing/recovery/close_all), bot API
-  (start/stop/emergency/live-block, e2e цикл: сигнал 85 → позиція відкрита з sizing 1500 USDT).
-- Live-перевірка: start → running, watchlist 50, last_sync оновлюється, 8 сигналів у БД,
-  позицій 0 (жоден сигнал не пройшов поріг 70 — правильно), emergency → closed 0 + flag,
-  clear → ok, stop не-running → 409.
+- Backend: **113 passed** (98 з PHASE 3 + 15 нових): engine 10 (resample-агрегація,
+  uptrend → прибуткові угоди, no-lookahead fill = open×(1+slip) на наступному барі,
+  точна математика TP/SL виходів, downtrend → 0 або лише збиткові, консистентність
+  метрик, insufficient data, cap equity curve, flat → 0 угод) + API 5 (persist +
+  list-strip/detail-payload, 503 без market data, валідація 422, порожній список, 404).
+- Live: BTCUSDT 14 днів → 6312 барів (7 пагінованих fetch-ів), ROI −1.59% проти
+  buy-hold −21.06%, 8 угод, max DD 1.59%; результат id=3 у БД; detail ендпоінт
+  повертає 8 угод + 488 точок equity. Спам «insufficient candle data» у ранніх барах
+  усунутий шорт-катом по довжинах зрізаних вікон (0 warnings).
 
-## Виявлені й виправлені проблеми (PHASE 3)
+## Виявлені й виправлені проблеми (PHASE 4)
 
-1. **Detach-баг персистентності**: позиції, завантажені в одній сесії, мутувалися в іншій —
-   коміт не зберігав close/trailing (позиція "оживала" після рестарту). Виправлено:
-   `PaperEngine.close_position` робить merge для detached-об'єктів; цикл runner перезавантажує
-   позиції на початку кожного циклу; emergency stop працює в одній сесії (reload+close+state).
-2. **Trailing розростався**: стоп перераховував ризик з поточного стопа → стрибки (107→98 замість 97).
-   Виправлено: `Position.initial_risk` (entry−SL на момент відкриття) + SQLite-міграція колонки;
-   legacy-рядки без неї fallback на поточну відстань.
-3. **Emergency stop не закривав позиції з БД** (порожня пам'ять після рестарту) → reload_from_db.
-4. **`_db_emergency_flag` не існував** (500 на emergency-clear) → додано.
-5. **Runner виконував слабкі сигнали**: score-гейт був лише в StrategyEngine → дублюваний гейт
-   у runner (низький score ніколи не виконується, лише записується в БД).
-6. **`/api/positions` падав 500** без ініціалізованого market data → graceful fallback на entry price.
-7. Сигнал з RR рівно 1:2 відхиляється fees-aware RR-гейтом (1.94<2.0) — свідомо консервативно;
-   для тестів використано RR 2.4.
+1. **Lookahead-спам і марні evals**: шорт-кат перевіряв довжини повних фреймів, а не
+   зрізаних вікон → ~90 марних compute_signal на ранніх барах + warning-спам у live.
+   Виправлено: зрізи будуються спочатку, гейт `min(len(15m), len(1h), len(4h)) >= 50`.
+2. **pnl_today не оновлювався** у першій чернетці двигуна → денний гейт не працював.
+   Виправлено: `_close_position` повертає (usdt, pnl), гейт бачить збиток дня.
+3. **Reopen результату показував порожні trades/equity**: у БД зберігалися лише
+   заголовні метрики. Виправлено: повний payload у рядку BacktestResult; detail
+   ендпоінт повертає його, list ендпоінт strips trades/equity_curve.
+4. **Стабкоїни у watchlist** (USDCUSDT, USD1USDT, RWUSDUSDT, BFUSDUSDT тощо) — списки
+   дублювалися й розсинхронізувалися. Винесено в `market/universe.py`, розширено.
+5. `compute_signal` ≈ 33.7 ms/eval (константний pandas-overhead ~8 ms/ТФ) → дефолт
+   API every_n_bars=10 задокументовано як «≈ частота live-скану»; N=1 на 90 днів
+   повільний (попередження в UI).
 
-## Наступні завдання (PHASE 4 — Backtesting)
+## Наступні завдання (PHASE 5 — Paper 24/7 + Dashboard)
 
-1. `app/backtest/engine.py`: прогін стратегії на історичних свічках (klines з Binance),
-   ті ж StrategyEngine + RiskManager + PaperEngine-математика (комісії/slippage), SL/TP/trailing.
-2. Метрики: total return, ROI %, win rate, profit factor, max drawdown, Sharpe, кількість угод,
-   середній RR, equity curve (серіjа точок), пер-угода розбивка.
-3. `BacktestResult` у БД (модель вже є) + API: POST /api/backtest/run, GET /api/backtest/results,
-   GET /api/backtest/results/{id}.
-4. Тести: детермінований синтетичний датасет (uptrend/downtrend/flat), перевірка метрик вручну,
-   межі (порожні дані, 0 угод, all-loss).
-5. UI: сторінка Backtest (форма: пара, період, таймфрейм, налаштування; результати + equity curve).
-6. Оновити README + PROJECT_STATUS, коміт.
+1. `GET /api/portfolio/summary` (зараз 404): баланс, equity (баланс + відкриті позиції),
+   unrealized PnL, денний PnL, статистика угод, останні equity-снапшоти.
+2. Dashboard: реальні дані замість скелета — статус бота, portfolio summary,
+   останні сигнали/позиції; графік equity-снапшотів.
+3. Positions/History/Analytics сторінки: реальні таблиці з /api/positions, /api/trades.
+4. Тривалий paper-прогін: бот працює годинами (перевірка memory/stability, помилки циклу
+   → ErrorLog, відновлення після рестарту процесу).
+5. Оновити README + PROJECT_STATUS, коміт.
 
-Після PHASE 4: PHASE 5 (Paper 24/7 + Dashboard: portfolio summary API, signals/positions/history UI,
-графіки equity), PHASE 6 (полірування, error-handling, логи UI), PHASE 7 (Live Trading —
-за замовчуванням вимкнено, подвійне підтвердження, ліміти, ідентична математика з paper).
+Після PHASE 5: PHASE 6 (полірування Dashboard, error-логи UI, сканер-деталі), PHASE 7
+(Live Trading — за замовчуванням вимкнено, подвійне підтвердження, ліміти).
