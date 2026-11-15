@@ -81,3 +81,74 @@ export interface UserMe {
   username: string
   created_at: string
 }
+
+// --- Backtesting (PHASE 4) ---
+
+export interface BacktestRunRequest {
+  symbol: string
+  days: number
+  every_n_bars: number
+  initial_balance: number
+  name: string
+}
+
+export interface BacktestMetrics {
+  period_start: string
+  period_end: string
+  initial_balance: number
+  final_equity: number
+  total_return_pct: number
+  buy_hold_return_pct: number
+  total_trades: number
+  wins: number
+  losses: number
+  win_rate_pct: number
+  profit_factor: number | null
+  avg_rr: number | null
+  max_drawdown_pct: number
+  sharpe: number | null
+  bars_analyzed: number
+  signals_generated: number
+}
+
+export interface BacktestTrade {
+  entry_time: string
+  exit_time: string
+  entry_price: number
+  exit_price: number
+  quantity: number
+  quote_amount: number
+  pnl: number
+  pnl_pct: number
+  reason: string
+  stop_loss: number
+  take_profit: number
+  score: number
+}
+
+export interface EquityPoint {
+  t: string
+  v: number
+}
+
+export interface BacktestRunResponse {
+  id: number
+  name: string
+  symbol: string
+  created_at: string
+  metrics: BacktestMetrics
+  trades: BacktestTrade[]
+  equity_curve: EquityPoint[]
+  params: Record<string, unknown>
+}
+
+export interface BacktestResultListItem {
+  id: number
+  name: string
+  symbol: string
+  strategy: string
+  start: string
+  end: string
+  metrics: BacktestMetrics
+  created_at: string
+}

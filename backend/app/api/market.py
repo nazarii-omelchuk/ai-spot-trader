@@ -91,11 +91,7 @@ async def top_symbols(_user: CurrentUser, limit: int = Query(20, ge=1, le=100)):
     }
 
 
-_STABLE_BASES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "EUR", "GBP", "AEUR", "USDP"}
-
-
-def _is_stable_pair(symbol: str) -> bool:
-    return symbol[:-4] in _STABLE_BASES
+from app.market.universe import is_stable_quote as _is_stable_pair
 
 
 @router.get("/filters/{symbol}")

@@ -8,6 +8,7 @@ const NAV = [
   { to: '/positions', label: 'Позиції', icon: '▤' },
   { to: '/history', label: 'Історія', icon: '≡' },
   { to: '/scanner', label: 'Сканер', icon: '◎' },
+  { to: '/backtest', label: 'Бектест', icon: '◂' },
   { to: '/analytics', label: 'Аналітика', icon: '◫' },
   { to: '/settings', label: 'Налаштування', icon: '⚙' },
 ]

@@ -39,7 +39,7 @@ CYCLE_INTERVAL_SEC = 30
 SYMBOLS_PER_CYCLE = 20
 _MIN_SCORE_TO_RECORD = 50.0
 
-_STABLE_BASES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "EUR", "GBP", "AEUR", "USDP", "USD1", "RLUSD"}
+from app.market.universe import STABLE_BASES as _STABLE_BASES
 
 
 class BotRunner:

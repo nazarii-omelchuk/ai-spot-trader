@@ -1,6 +1,9 @@
 import { api } from './client'
 import type {
   AuthStatus,
+  BacktestResultListItem,
+  BacktestRunRequest,
+  BacktestRunResponse,
   BotSettings,
   BotSettingsResponse,
   Health,
@@ -28,3 +31,15 @@ export const fetchSystemStatus = () => api.get<SystemStatus>('/system/status')
 export const fetchBotSettings = () => api.get<BotSettingsResponse>('/settings')
 export const saveBotSettings = (settings: BotSettings) =>
   api.put<BotSettingsResponse>('/settings', settings)
+
+// Backtesting
+export const runBacktest = (req: BacktestRunRequest) =>
+  api.post<BacktestRunResponse>('/backtest/run', req)
+export const fetchBacktestResults = () =>
+  api.get<{ count: number; items: BacktestResultListItem[] }>('/backtest/results')
+export const fetchBacktestResult = (id: number) =>
+  api.get<BacktestRunResponse & { strategy: string; start: string; end: string; params: Record<string, unknown> }>(
+    `/backtest/results/${id}`,
+  )
+export const deleteBacktestResult = (id: number) =>
+  api.delete<{ status: string; deleted: number }>(`/backtest/results/${id}`)

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from app.api import (
     account,
     auth,
+    backtest as backtest_api,
     bot as bot_api,
     health,
     market,
@@ -43,7 +44,9 @@ async def _init_market_data() -> None:
         return
     try:
         top = await md.rest.ticker_24h()
-        usdt = [t.symbol for t in top if t.symbol.endswith("USDT")]
+        from app.bot.runner import _STABLE_BASES  # noqa: SLF001 — shared universe constant
+
+        usdt = [t.symbol for t in top if t.symbol.endswith("USDT") and t.symbol[:-4] not in _STABLE_BASES]
         usdt.sort(key=lambda s: next(t.quote_volume for t in top if t.symbol == s), reverse=True)
         watch = usdt[:10]
         await md.ensure_symbol_infos(watch)
@@ -121,6 +124,7 @@ def create_app() -> FastAPI:
     app.include_router(account.router)
     app.include_router(bot_api.router)
     app.include_router(trading_api.router)
+    app.include_router(backtest_api.router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:

@@ -10,6 +10,7 @@ import Dashboard from './pages/Dashboard'
 import Positions from './pages/Positions'
 import History from './pages/History'
 import Scanner from './pages/Scanner'
+import Backtest from './pages/Backtest'
 import Analytics from './pages/Analytics'
 import Settings from './pages/Settings'
 import NotFound from './pages/NotFound'
@@ -26,6 +27,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/positions" element={<Positions />} />
               <Route path="/history" element={<History />} />
               <Route path="/scanner" element={<Scanner />} />
+              <Route path="/backtest" element={<Backtest />} />
               <Route path="/analytics" element={<Analytics />} />
               <Route path="/settings" element={<Settings />} />
             </Route>
