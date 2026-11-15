@@ -152,3 +152,83 @@ export interface BacktestResultListItem {
   metrics: BacktestMetrics
   created_at: string
 }
+
+// --- Portfolio / dashboard (PHASE 5) ---
+
+export interface PortfolioSummary {
+  mode: string
+  usdt_balance: number
+  initial_balance: number
+  open_positions_value: number
+  total_value: number
+  unrealized_pnl: number
+  realized_pnl: number
+  realized_pnl_today: number
+  pnl_7d: number
+  pnl_30d: number
+  roi_pct: number
+  drawdown_pct: number
+  open_positions: number
+  total_trades: number
+  win_rate_pct: number | null
+  max_drawdown_pct: number | null
+}
+
+export interface PortfolioEquityPoint {
+  t: string
+  total: number
+  usdt: number
+  unrealized: number
+  realized: number
+  mode: string
+}
+
+export interface SignalItem {
+  id: number
+  symbol: string
+  direction: string
+  score: number
+  timeframe: string
+  mode: string
+  status: string
+  reason: string | null
+  created_at: string
+}
+
+export interface PositionItem {
+  id: number
+  symbol: string
+  mode: string
+  status: string
+  quantity: number
+  entry_price: number
+  quote_spent: number
+  fees_paid: number
+  stop_loss: number | null
+  take_profit: number | null
+  trailing_active: boolean
+  reason_open: string | null
+  reason_close: string | null
+  pnl: number | null
+  current_price: number
+  unrealized_pnl: number
+  opened_at: string | null
+  closed_at: string | null
+}
+
+export interface TradeItem {
+  id: number
+  position_id: number | null
+  symbol: string
+  side: string
+  order_type: string
+  quantity: number
+  price: number
+  quote_quantity: number
+  fee: number
+  fee_asset: string
+  mode: string
+  status: string
+  reason: string | null
+  executed_at: string | null
+}

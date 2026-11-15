@@ -25,67 +25,57 @@ export default function Layout() {
     <div className="flex min-h-screen">
       <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
         <div className="border-b border-zinc-800 px-5 py-4">
-          <div className="font-mono text-sm font-bold tracking-widest text-zinc-100">
-            AI SPOT TRADER
-          </div>
-          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-zinc-600">
-            Binance Spot Terminal
-          </div>
+          <div className="font-mono text-sm font-bold tracking-wider text-zinc-100">AI SPOT TRADER</div>
+          <div className="mt-0.5 text-[10px] uppercase tracking-widest text-zinc-600">Binance Spot Terminal</div>
         </div>
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1 px-3 py-4">
           {NAV.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
-              end={item.to === '/'}
               className={({ isActive }) =>
-                `flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                  isActive
-                    ? 'bg-emerald-600/10 text-emerald-400'
-                    : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+                `flex items-center gap-2 rounded px-3 py-2 text-sm ${
+                  isActive ? 'bg-emerald-500/10 text-emerald-400' : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
                 }`
               }
             >
-              <span className="w-4 text-xs text-zinc-600">{item.icon}</span>
+              <span className="text-xs">{item.icon}</span>
               {item.label}
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-zinc-800 p-4 text-xs text-zinc-500">
-          {username && <div className="mb-1 font-mono text-zinc-400">{username}</div>}
-          <button onClick={() => void logout()} className="text-rose-400/80 hover:text-rose-400">
-            Вийти
-          </button>
-          <div className="mt-2 text-[10px] text-zinc-700">
-            v{system.data?.app_version ?? health.data?.version ?? '—'}
+        <div className="space-y-2 border-t border-zinc-800 px-5 py-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-500">{username}</span>
+            <button className="text-zinc-500 hover:text-rose-400" onClick={() => void logout()}>
+              Вийти
+            </button>
           </div>
+          <div className="font-mono text-[10px] text-zinc-700">v{system.data?.app_version ?? '…'}</div>
         </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3">
-          <div className="flex items-center gap-4 text-xs">
-            <span className="flex items-center gap-1.5">
-              <span
-                className={`h-2 w-2 rounded-full ${backendOk ? 'bg-emerald-500' : 'bg-rose-500'}`}
-              />
-              <span className="text-zinc-400">Backend {backendOk ? 'online' : 'offline'}</span>
+        <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3 text-xs">
+          <div className="flex items-center gap-3">
+            <span className={`flex items-center gap-1.5 ${backendOk ? 'text-emerald-400' : 'text-rose-400'}`}>
+              <span className={`inline-block h-1.5 w-1.5 rounded-full ${backendOk ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+              {backendOk ? 'Backend online' : 'Backend offline'}
             </span>
             {mode && (
               <span
-                className={`rounded border px-1.5 py-0.5 font-mono uppercase ${
-                  mode === 'paper'
-                    ? 'border-sky-700/50 bg-sky-900/20 text-sky-400'
-                    : 'border-rose-700/50 bg-rose-900/20 text-rose-400'
+                className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
+                  mode === 'live' ? 'border-rose-800 text-rose-400' : 'border-sky-800 text-sky-400'
                 }`}
               >
-                {mode === 'paper' ? 'PAPER' : 'LIVE'}
+                {mode.toUpperCase()}
               </span>
             )}
           </div>
-          <div className="font-mono text-xs text-zinc-600">{health.data?.time ?? ''}</div>
+          <span className="font-mono text-zinc-600">{new Date().toISOString().slice(0, 16).replace('T', ' ')}</span>
         </header>
-        <main className="min-w-0 flex-1 overflow-y-auto p-6">
+
+        <main className="flex-1 overflow-y-auto px-6 py-6">
           <Outlet />
         </main>
       </div>

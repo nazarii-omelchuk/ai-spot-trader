@@ -7,8 +7,12 @@ import type {
   BotSettings,
   BotSettingsResponse,
   Health,
+  PortfolioSummary,
+  PositionItem,
+  SignalItem,
   SystemStatus,
   TokenResponse,
+  TradeItem,
   UserMe,
 } from '../types'
 
@@ -43,3 +47,18 @@ export const fetchBacktestResult = (id: number) =>
   )
 export const deleteBacktestResult = (id: number) =>
   api.delete<{ status: string; deleted: number }>(`/backtest/results/${id}`)
+
+// Portfolio (PHASE 5)
+export const fetchPortfolioSummary = () => api.get<PortfolioSummary>('/portfolio/summary')
+export const fetchPortfolioEquity = (limit = 500) =>
+  api.get<{ count: number; items: { t: string; total: number; usdt: number; unrealized: number; realized: number; mode: string }[] }>(
+    `/portfolio/equity?limit=${limit}`,
+  )
+export const fetchSignals = (limit = 100, minScore = 0) =>
+  api.get<{ count: number; items: SignalItem[] }>(`/signals?limit=${limit}&min_score=${minScore}`)
+export const fetchPositions = (status: 'open' | 'closed' | 'all' = 'open', limit = 100) =>
+  api.get<{ count: number; items: PositionItem[] }>(`/positions?status=${status}&limit=${limit}`)
+export const closePosition = (id: number) =>
+  api.post<{ status: string; position: PositionItem }>(`/positions/${id}/close`)
+export const fetchTrades = (limit = 100) =>
+  api.get<{ count: number; items: TradeItem[] }>(`/trades?limit=${limit}`)

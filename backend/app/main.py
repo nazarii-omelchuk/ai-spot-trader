@@ -16,7 +16,9 @@ from app.api import (
     bot as bot_api,
     health,
     market,
+    portfolio as portfolio_api,
     settings as settings_api,
+    signals as signals_api,
     system,
     trading as trading_api,
 )
@@ -125,6 +127,8 @@ def create_app() -> FastAPI:
     app.include_router(bot_api.router)
     app.include_router(trading_api.router)
     app.include_router(backtest_api.router)
+    app.include_router(portfolio_api.router)
+    app.include_router(signals_api.router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
