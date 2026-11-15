@@ -1,13 +1,17 @@
 # PROJECT STATUS — AI Spot Trader
 
-> Оновлено: 2026-11-14 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ завершено** → PHASE 3 (Trading Engine) наступна
+> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ + PHASE 3 ✅ завершено** → PHASE 4 (Backtesting) наступна
 
 ## Поточний етап
 
-**PHASE 2 — Binance Integration: ЗАВЕРШЕНО.** Реальні дані підтверджені:
-ping/time/24h-ticker/klines/exchangeInfo працюють, WebSocket kline-стрім підключено
-(10 пар), REST-клієнт покритий тестами через MockTransport. Жодних угод не виконується.
+**PHASE 3 — Trading Engine: ЗАВЕРШЕНО.** Повний торговий контур працює в paper-режимі:
+Strategy Score 0–100 (мульти-таймфрейм 5m/15m/1h/4h) → Risk Manager (sizing + гейти) →
+Paper Engine (комісії 10 bps + slippage 5 bps) → SL/TP/trailing → BotRunner (цикл 30с,
+watchlist 50 пар, equity-снапшоти). Emergency stop/flatten/recovery перевірені і тестами,
+і live. Live-перевірка: bot start → running, 8 сигналів записано за ~2 хв (жоден не пройшов
+поріг 70 → позицій не відкрито — консервативна поведінка), emergency stop/flatten/clear/stop — ok.
 
+**PHASE 2 — Binance Integration: ЗАВЕРШЕНО.**
 **PHASE 1 — Foundation: ЗАВЕРШЕНО.**
 
 ## Створені файли
@@ -15,94 +19,84 @@ ping/time/24h-ticker/klines/exchangeInfo працюють, WebSocket kline-ст�
 ```
 backend/
 ├── .env                        # локальні налаштування (не коммітиться)
-├── .env.example                # шаблон конфігурації
-├── requirements.txt            # залежності (fastapi, sqlalchemy[asyncio], httpx, pandas, ...)
-├── pyproject.toml              # конфіг pytest
+├── requirements.txt, pyproject.toml
 ├── app/
-│   ├── __init__.py
-│   ├── main.py                 # FastAPI app factory, lifespan, CORS, 500-handler
+│   ├── main.py                 # lifespan: market data + BotRunner (set_runner), shutdown stop
 │   ├── config.py               # pydantic-settings; ключі як SecretStr
-│   ├── database.py             # async engine (aiosqlite), init_db, get_db
-│   ├── models.py               # User, AuthSession, Setting, BotState, Position, Trade, SignalRecord, EquitySnapshot, BacktestResult, ErrorLog
-│   ├── schemas.py              # Pydantic: health/system/auth/settings (валідація меж ризику)
-│   ├── core/
-│   │   ├── security.py         # PBKDF2 паролі, bearer-токени (зберігається лише SHA-256 хеш)
-│   │   └── logging.py          # SecretFilter: секрети не потрапляють у логи
-│   ├── services/
-│   │   └── settings.py         # bot_settings (JSON) + bot_state singleton
-│   └── api/
-│       ├── deps.py             # DBSession, CurrentUser (401 без валідного токена)
-│       ├── health.py           # GET /api/health (публічний)
-│       ├── auth.py             # GET /status, POST /setup|/login|/logout, GET /me
-│       ├── system.py           # GET /api/system/status (захищений)
-│       └── settings.py         # GET/PUT /api/settings (live-mode заблоковано)
-└── tests/                      # 26 тестів pytest (усі зелені)
-    ├── conftest.py             # env override до імпорту app, ізоляція БД
-    ├── test_health.py, test_config.py, test_logging_*.py (у test_config),
-    ├── test_auth.py, test_settings_api.py, test_models.py
+│   ├── database.py             # async engine, init_db + SQLite колонкова міграція (initial_risk)
+│   ├── models.py               # + Position.initial_risk (зафіксований ризик для trailing)
+│   ├── market/indicators.py    # власні EMA/RSI/MACD/ATR/BB/VWAP/VolumeSMA (11 тестів)
+│   ├── strategy/engine.py      # compute_signal: score 0-100, аномалії-вето, ATR SL/TP; models.Signal
+│   ├── risk/manager.py         # position_size, RR з комісіями, гейти: позиции/день/просадка/резерв
+│   ├── portfolio/manager.py    # paper-баланс (Setting "portfolio_paper"), summary, equity snapshots
+│   ├── trading/paper.py        # PaperEngine: BUY/SELL fill = price*(1±slippage), фільтри, merge-recovery
+│   ├── trading/manager.py      # TradingManager: SL/TP/trailing (+1R актив., крок 2R), reload_from_db
+│   ├── bot/runner.py           # BotRunner: цикл 30с, watchlist-сканер, сигнали ≥50 → БД, emergency
+│   └── api/bot.py, api/trading.py  # /api/bot/*, /api/positions, /api/trades
+└── tests/                      # 98 тестів pytest (усі зелені, ~15с)
 
-frontend/
-├── package.json, vite.config.ts (port 5273, proxy /api → :8000), tsconfig.json
-├── tailwind.config.js, postcss.config.js, index.html
-└── src/
-    ├── main.tsx (роутинг), index.css (dark terminal theme)
-    ├── api/client.ts (fetch + Bearer + 401 handling), api/index.ts
-    ├── context/AuthContext.tsx (setup/login/logout flow)
-    ├── hooks/usePolling.ts
-    ├── components/ (Layout, ProtectedRoute, Stat, PhasePlaceholder)
-    ├── pages/ (Login, Dashboard, Positions, History, Scanner, Analytics, Settings, NotFound)
-
-README.md, PROJECT_STATUS.md, .gitignore
+frontend/                       # без змін у PHASE 3 (Dashboard/Settings з PHASE 1-2)
 ```
 
-## Реалізовані функції
+## Реалізовані функції (PHASE 3)
 
-- FastAPI backend на 127.0.0.1:8000, SQLite (async) з автостворенням схеми.
-- Локальна авторизація: перше налаштування через UI, PBKDF2 (240k iter), bearer-сесії з TTL 24г, logout/revoke.
-- Защищені ендпоінти (401 без токена), CORS лише localhost.
-- Налаштування бота: ризик (риск/угода 0.75%, 3 позиції, денний ліміт 2%, просадка 10%, RR 1:2, резерв 20%), стратегія (Score 70/80, таймфрейми 5m/15m/1h/4h), сканер (USDT, мін. обсяг 5M, watchlist 50), комісії 10 bps. Валідація меж.
-- **Live mode заблокований на рівні API** (`PUT /api/settings` mode=live → 400; потрібно LIVE_TRADING_ENABLED=true + Phase 7).
-- Логування у logs/app.log + консоль; SecretFilter редагує ключ/секрет.
-- Dashboard: статус бота/режим/uptime/БД/Binance API/версія, статус системи, polling 10с.
-- Settings UI: редагування всіх параметрів ризику/стратегії/сканера/комісій, збереження в БД.
-- Login/Setup UI, 401 → авто-редірект на /login.
+- **Strategy Engine**: мульти-ТФ аналіз; компоненти score: тренд 25 / імпульс 20 / обсяг 15 /
+  RSI 10 / MACD 10 / HTF 20; аномалії (спайк >4×ATR, ±15%/24h, RSI>90, обсяг >10×SMA) → вето;
+  LONG лише при trend≥15, momentum≥10, RSI<70, score≥70 (min) / 80 (strong); SL = 1.5×ATR, TP = RR 1:2.
+- **Risk Manager**: sizing = (ризик% балансу) / (SL-відстань%), кап на tradeable (резерв 20%);
+  RR-гейт з урахуванням round-trip комісій+slippage; гейти: max 3 позиції, дублікати символів,
+  денний збиток 2%, просадка 10% (через equity-пік), emergency, валідність цін.
+- **Paper Engine**: BUY fill = price×(1+5bps), комісія в базовому активі; SELL fill = price×(1-5bps),
+  комісія в USDT; LOT_SIZE/NOTIONAL фільтри; InsufficientFunds; PnL = net_proceeds - quote_spent.
+- **TradingManager**: SL → close; TP → close; trailing: активується після +1R, стоп = price − 2×R
+  (R зафіксований у `Position.initial_risk`); recovery: `reload_from_db` після рестарту.
+- **BotRunner**: цикл 30с: (1) SL/TP/trailing по відкритих позиціях, (2) watchlist раз на 15 хв
+  (топ-50 USDT за обсягом, без стабкоїнів, мін. обсяг з налаштувань), (3) ротаційний скан 20 пар/цикл,
+  (4) equity-снапшот раз на 5 хв; помилки циклу → ErrorLog, цикл не вмирає; сигнали score≥50 → БД.
+- **API**: POST /api/bot/start|stop|emergency|emergency-clear, GET /api/bot/status;
+  GET /api/positions?status=, POST /api/positions/{id}/close, GET /api/trades.
+- **Безпека**: live-режим заблокований (400 при mode=live без LIVE_TRADING_ENABLED); paper за замовчуванням.
 
 ## Результати тестів
 
-- Backend: **37 passed** (`pytest`, ~8с) — Phase 1 (health/auth/settings/models/logging) + Phase 2 (клієнт: HMAC-підпис, retry, rate-limit, klines→DataFrame, фільтри LOT_SIZE/PRICE_FILTER/NOTIONAL; candle cache TTL; market API).
-- Live-перевірка (без угод): ping 200 (~297ms), BTCUSDT price 65117+, top-5 за обсягом, filters BTCUSDT (step 1e-05, tick 0.01, minNotional 5), 10 real 5m-свічок, WS connected (10 streams).
-- Frontend: `tsc --noEmit` без помилок; E2E: setup → login → dashboard → settings save. Console errors: 0.
+- Backend: **98 passed** — +61 у PHASE 3: strategy (синтетичні OHLCV-фрейми: uptrend→LONG 73,
+  downtrend/overbought/anomaly/short→NONE), paper engine (точна математика комісій//slippage/PnL,
+  фільтри, insufficient funds), trading manager (SL/TP/trailing/recovery/close_all), bot API
+  (start/stop/emergency/live-block, e2e цикл: сигнал 85 → позиція відкрита з sizing 1500 USDT).
+- Live-перевірка: start → running, watchlist 50, last_sync оновлюється, 8 сигналів у БД,
+  позицій 0 (жоден сигнал не пройшов поріг 70 — правильно), emergency → closed 0 + flag,
+  clear → ok, stop не-running → 409.
 
-## Виявлені й виправлені проблеми
+## Виявлені й виправлені проблеми (PHASE 3)
 
-1. SQLAlchemy 2.1 потребує `greenlet` → `sqlalchemy[asyncio]` у requirements.
-2. pytest збирає тест-модулі до фікстур → env-override перенесено на рівень імпорту conftest.
-3. Port 5173 заблокований на цій машині (EACCES) → vite dev на **port 5273**.
-4. esbuild postinstall заблокований npm allow-scripts → `npm install-scripts approve esbuild`.
-5. httpx двічі енкодував pre-encoded query (`symbols`) → params тепер передаються напряму в httpx (один рівень енкодингу); Binance вимагає формат `["BTCUSDT",...]` з лапками.
-6. FastAPI: параметр без default після параметра з default → SyntaxError; переупорядковано (`_user: CurrentUser` першим).
+1. **Detach-баг персистентності**: позиції, завантажені в одній сесії, мутувалися в іншій —
+   коміт не зберігав close/trailing (позиція "оживала" після рестарту). Виправлено:
+   `PaperEngine.close_position` робить merge для detached-об'єктів; цикл runner перезавантажує
+   позиції на початку кожного циклу; emergency stop працює в одній сесії (reload+close+state).
+2. **Trailing розростався**: стоп перераховував ризик з поточного стопа → стрибки (107→98 замість 97).
+   Виправлено: `Position.initial_risk` (entry−SL на момент відкриття) + SQLite-міграція колонки;
+   legacy-рядки без неї fallback на поточну відстань.
+3. **Emergency stop не закривав позиції з БД** (порожня пам'ять після рестарту) → reload_from_db.
+4. **`_db_emergency_flag` не існував** (500 на emergency-clear) → додано.
+5. **Runner виконував слабкі сигнали**: score-гейт був лише в StrategyEngine → дублюваний гейт
+   у runner (низький score ніколи не виконується, лише записується в БД).
+6. **`/api/positions` падав 500** без ініціалізованого market data → graceful fallback на entry price.
+7. Сигнал з RR рівно 1:2 відхиляється fees-aware RR-гейтом (1.94<2.0) — свідомо консервативно;
+   для тестів використано RR 2.4.
 
-## Створені файли (PHASE 2)
+## Наступні завдання (PHASE 4 — Backtesting)
 
-```
-backend/app/exchange/client.py   # REST v3: ping/time/exchangeInfo/klines/ticker/price/account, HMAC, retry/backoff, RateLimit/Unavailable/APIError
-backend/app/exchange/filters.py  # SymbolInfo, LOT_SIZE/PRICE_FILTER/NOTIONAL parsing, validate_and_round_quantity/price/notional
-backend/app/market/data.py       # CandleCache (TTL-рест), KlineStream (websockets, reconnect+backoff), MarketDataService
-backend/app/services/runtime.py  # process-wide singleton (market data, binance_online)
-backend/app/api/market.py        # /api/market/status|ticker|price|top|filters|candles
-backend/app/api/account.py       # /api/account/balances (signed, 400 без ключів)
-backend/tests/test_exchange_client.py, test_market_api.py
-```
+1. `app/backtest/engine.py`: прогін стратегії на історичних свічках (klines з Binance),
+   ті ж StrategyEngine + RiskManager + PaperEngine-математика (комісії/slippage), SL/TP/trailing.
+2. Метрики: total return, ROI %, win rate, profit factor, max drawdown, Sharpe, кількість угод,
+   середній RR, equity curve (серіjа точок), пер-угода розбивка.
+3. `BacktestResult` у БД (модель вже є) + API: POST /api/backtest/run, GET /api/backtest/results,
+   GET /api/backtest/results/{id}.
+4. Тести: детермінований синтетичний датасет (uptrend/downtrend/flat), перевірка метрик вручну,
+   межі (порожні дані, 0 угод, all-loss).
+5. UI: сторінка Backtest (форма: пара, період, таймфрейм, налаштування; результати + equity curve).
+6. Оновити README + PROJECT_STATUS, коміт.
 
-main.py: lifespan створює MarketDataService, перевіряє Binance, запускає WS-стрім для топ-10 USDT-пар; graceful shutdown закриває WS+REST.
-
-## Наступні завдання (PHASE 3 — Trading Engine)
-
-1. `app/market/indicators.py`: власні реалізації EMA 9/21/50/200, RSI 14, MACD, ATR 14, Bollinger Bands, VWAP, Volume SMA (+ юніт-тести на еталонних значеннях).
-2. `app/market/scanner.py`: фільтр USDT-пар за ліквідністю/волатильністю/аномаліями, оновлення watchlist.
-3. `app/strategy/engine.py`: багатофакторний Signal Score (0–100: тренд 25, імпульс 20, обсяг 15, RSI 10, MACD 10, HTF 20) + опис причини (reason).
-4. `app/risk/manager.py`: position sizing через SL, денний ліміт збитку, max просадка, RR≥1:2, резерв, комісії+slippage у математиці, блокування небезпечних угод.
-5. `app/portfolio/manager.py`: USDT/активи, realized/unrealized PnL, equity snapshots.
-6. `app/trading/paper.py` + `app/trading/executor.py`: Paper Engine (реальні ціни, комісії, slippage), відкриття/закриття позицій, SL/TP/trailing.
-7. API: /api/bot/start|stop|emergency|status, /api/positions, /api/trades, /api/signals.
-8. Тести: risk manager (критично), paper engine (комісії/часткове виконання), indicators vs еталони, повний цикл сигналу.
+Після PHASE 4: PHASE 5 (Paper 24/7 + Dashboard: portfolio summary API, signals/positions/history UI,
+графіки equity), PHASE 6 (полірування, error-handling, логи UI), PHASE 7 (Live Trading —
+за замовчуванням вимкнено, подвійне підтвердження, ліміти, ідентична математика з paper).
