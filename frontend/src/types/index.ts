@@ -232,3 +232,25 @@ export interface TradeItem {
   reason: string | null
   executed_at: string | null
 }
+
+// --- System / scanner (PHASE 6) ---
+
+export interface ErrorLogItem {
+  id: number
+  level: string
+  source: string
+  message: string
+  detail: string | null
+  created_at: string
+}
+
+export interface ScanItem {
+  symbol: string
+  direction: string
+  score: number
+  status: string
+  reason: string | null
+  timeframe: string
+  price: number | null
+  signal_at: string
+}

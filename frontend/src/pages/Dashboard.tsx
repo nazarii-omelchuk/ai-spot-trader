@@ -1,8 +1,14 @@
-import { fetchPortfolioEquity, fetchPortfolioSummary, fetchSignals, fetchSystemStatus } from '../api'
+import {
+  fetchErrorLogs,
+  fetchPortfolioEquity,
+  fetchPortfolioSummary,
+  fetchSignals,
+  fetchSystemStatus,
+} from '../api'
 import { usePolling } from '../hooks/usePolling'
 import Stat from '../components/Stat'
 import EquityChart from '../components/EquityChart'
-import type { EquityPoint, PortfolioSummary, SignalItem } from '../types'
+import type { EquityPoint, ErrorLogItem, PortfolioSummary, SignalItem } from '../types'
 
 function formatUptime(seconds: number): string {
   const h = Math.floor(seconds / 3600)
@@ -129,6 +135,52 @@ function SignalsSection() {
   )
 }
 
+function ErrorsSection() {
+  const errors = usePolling(async () => (await fetchErrorLogs(10)).items, 30000)
+  const items: ErrorLogItem[] = errors.data ?? []
+  return (
+    <section className="card overflow-x-auto">
+      <div className="flex items-center justify-between px-3 py-2">
+        <h2 className="text-sm font-semibold text-zinc-200">Журнал помилок</h2>
+        <span className="font-mono text-[10px] text-zinc-600">
+          {errors.data ? `${errors.data.length} останніх` : '…'}
+        </span>
+      </div>
+      <table className="w-full text-left font-mono text-xs">
+        <thead className="text-zinc-600">
+          <tr className="border-b border-zinc-800">
+            <th className="px-3 py-1.5">Час</th>
+            <th className="px-3 py-1.5">Рівень</th>
+            <th className="px-3 py-1.5">Джерело</th>
+            <th className="px-3 py-1.5">Повідомлення</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.length === 0 && (
+            <tr>
+              <td colSpan={4} className="px-3 py-4 text-center text-zinc-600">
+                помилок немає — система працює чисто
+              </td>
+            </tr>
+          )}
+          {items.map((e) => (
+            <tr key={e.id} className="border-b border-zinc-900">
+              <td className="px-3 py-1.5 text-zinc-500">{e.created_at.slice(5, 16).replace('T', ' ')}</td>
+              <td className={`px-3 py-1.5 ${e.level === 'ERROR' ? 'text-rose-400' : 'text-amber-400'}`}>
+                {e.level}
+              </td>
+              <td className="px-3 py-1.5 text-zinc-500">{e.source}</td>
+              <td className="max-w-[28rem] truncate px-3 py-1.5 text-zinc-300" title={e.detail ?? e.message}>
+                {e.message}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  )
+}
+
 export default function Dashboard() {
   const { data, error, loading } = usePolling(fetchSystemStatus, 10000)
   const summary = usePolling(fetchPortfolioSummary, 10000)
@@ -180,6 +232,7 @@ export default function Dashboard() {
       <PortfolioSection summary={summary.data} />
       <EquitySection />
       <SignalsSection />
+      <ErrorsSection />
 
       <section className="card">
         <h2 className="mb-3 text-sm font-semibold text-zinc-200">Стан системи</h2>

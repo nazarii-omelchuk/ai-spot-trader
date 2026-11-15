@@ -6,9 +6,11 @@ import type {
   BacktestRunResponse,
   BotSettings,
   BotSettingsResponse,
+  ErrorLogItem,
   Health,
   PortfolioSummary,
   PositionItem,
+  ScanItem,
   SignalItem,
   SystemStatus,
   TokenResponse,
@@ -62,3 +64,11 @@ export const closePosition = (id: number) =>
   api.post<{ status: string; position: PositionItem }>(`/positions/${id}/close`)
 export const fetchTrades = (limit = 100) =>
   api.get<{ count: number; items: TradeItem[] }>(`/trades?limit=${limit}`)
+
+// System / scanner (PHASE 6)
+export const fetchErrorLogs = (limit = 30, level: '' | 'ERROR' | 'WARNING' = '') =>
+  api.get<{ count: number; items: ErrorLogItem[] }>(
+    `/system/errors?limit=${limit}${level ? `&level=${level}` : ''}`,
+  )
+export const fetchScanLatest = (limit = 50, minScore = 0) =>
+  api.get<{ count: number; items: ScanItem[] }>(`/scan/latest?limit=${limit}&min_score=${minScore}`)

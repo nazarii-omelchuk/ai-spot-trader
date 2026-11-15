@@ -17,6 +17,8 @@ from app.api import (
     health,
     market,
     portfolio as portfolio_api,
+    errors as errors_api,
+    scan as scan_api,
     settings as settings_api,
     signals as signals_api,
     system,
@@ -129,6 +131,8 @@ def create_app() -> FastAPI:
     app.include_router(backtest_api.router)
     app.include_router(portfolio_api.router)
     app.include_router(signals_api.router)
+    app.include_router(errors_api.router)
+    app.include_router(scan_api.router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
