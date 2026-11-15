@@ -76,6 +76,20 @@ cd backend
 .venv\Scripts\python.exe -m pytest
 ```
 
+## API (стисло)
+
+Публічні: `GET /api/health`. Захищені (Bearer-токен після `POST /api/auth/login`):
+
+| Група | Ендпоінти |
+|---|---|
+| Auth | `GET /api/auth/status`, `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` |
+| Система | `GET /api/system/status`, `GET /api/market/status` |
+| Ринок | `GET /api/market/ticker/{symbol}`, `/price/{symbol}`, `/top`, `/filters/{symbol}`, `/candles/{symbol}` |
+| Акаунт | `GET /api/account/balances` (signed) |
+| Налаштування | `GET /api/settings`, `PUT /api/settings` (live-режим заблоковано) |
+| Бот | `GET /api/bot/status`, `POST /api/bot/start`, `/api/bot/stop`, `/api/bot/emergency`, `/api/bot/emergency-clear` |
+| Торівля | `GET /api/positions?status=`, `POST /api/positions/{id}/close`, `GET /api/trades` |
+
 ## Безпека
 
 - API-ключі — тільки в `backend/.env` (не коммітиться), поля `SecretStr`.
@@ -87,8 +101,8 @@ cd backend
 ## Roadmap
 
 - **PHASE 1 — Foundation** ✅ структура, конфіг, БД, auth, health/system/settings API, UI-скелет (порт 5273)
-- **PHASE 2 — Binance Integration** — REST клієнт, баланс, котирування, klines, WebSocket
-- **PHASE 3 — Trading Engine** — scanner, indicators, strategy, Signal Score, risk, portfolio, executor
+- **PHASE 2 — Binance Integration** ✅ REST клієнт, баланс, котирування, klines, WebSocket
+- **PHASE 3 — Trading Engine** ✅ індикатори, strategy + Signal Score 0–100, risk gates, paper engine (комісії/slippage), SL/TP/trailing, bot runner (старт/стоп/emergency), /api/positions, /api/trades
 - **PHASE 4 — Backtesting** — історичні тести з комісіями/прослизанням, метрики
 - **PHASE 5 — Paper Trading** — симуляція 24/7 на реальних даних, відновлення після рестарту
 - **PHASE 6 — Dashboard** — повний UI: графіки, позиції, історія, сканер, керування ботом
