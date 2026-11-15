@@ -1,18 +1,21 @@
 # PROJECT STATUS — AI Spot Trader
 
-> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1 ✅ + PHASE 2 ✅ + PHASE 3 ✅ + PHASE 4 ✅ завершено** → PHASE 5 (Paper 24/7 + Dashboard) наступна
+> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1–5 ✅ завершено** → PHASE 6 (полірування + error-логи UI) наступна
 
 ## Поточний етап
 
-**PHASE 4 — Backtesting: ЗАВЕРШЕНО.** Walk-forward рушій на реальних 5m-свічках Binance:
-рішення на закритті бару, fill на відкритті наступного (без lookahead), SL перемагає TP
-в одному барі (песимістично), ті ж `compute_signal` + `RiskManager.position_size` +
-комісії/slippage, що й у live. Результати зберігаються в БД разом із повним payload
-(trades + equity curve). Live-верифікація: BTCUSDT 14 днів (buy-hold −21.2%) →
-ROI −1.6%, max DD 1.6%, 8 угод, PF 0.08 — гейти ризику стримали збитки в даунтренді.
-UI /backtest перевірено в браузері: форма, список прогонів, метрики, equity-графік,
-таблиця угод.
+**PHASE 5 — Paper 24/7 + Dashboard: ЗАВЕРШЕНО.** Бот працює у paper-режимі на реальних
+даних Binance (цикл 30с, watchlist 50 пар). Створено `GET /api/portfolio/summary`
+(баланс, equity, unrealized/realized PnL, сьогодні/7д/30д, ROI, просадка, win rate),
+`GET /api/portfolio/equity` (снапшоти для графіка), `GET /api/signals` (журнал усіх
+оцінених сигналів з фільтрами). Dashboard/Positions/History/Analytics переписані з
+реальними даними замість placeholder'ів: портфель-секція, equity-графік (SVG, спільний
+компонент), таблиця сигналів, таблиця позицій з tabs (відкриті/закриті/всі) і кнопкою
+закриття, історія угод, аналітика з агрегатами. Тесты: 118 passed. Live-верифікація в
+браузері: бот RUNNING/PAPER, портфель 100 USDT, снапшоти пишуться, сигнали відображаються,
+0 консольних помилок.
 
+**PHASE 4 — Backtesting: ЗАВЕРШЕНО.**
 **PHASE 3 — Trading Engine: ЗАВЕРШЕНО.**
 **PHASE 2 — Binance Integration: ЗАВЕРШЕНО.**
 **PHASE 1 — Foundation: ЗАВЕРШЕНО.**
@@ -96,16 +99,43 @@ frontend/
    API every_n_bars=10 задокументовано як «≈ частота live-скану»; N=1 на 90 днів
    повільний (попередження в UI).
 
-## Наступні завдання (PHASE 5 — Paper 24/7 + Dashboard)
+## Реалізовані функції (PHASE 5)
 
-1. `GET /api/portfolio/summary` (зараз 404): баланс, equity (баланс + відкриті позиції),
-   unrealized PnL, денний PnL, статистика угод, останні equity-снапшоти.
-2. Dashboard: реальні дані замість скелета — статус бота, portfolio summary,
-   останні сигнали/позиції; графік equity-снапшотів.
-3. Positions/History/Analytics сторінки: реальні таблиці з /api/positions, /api/trades.
-4. Тривалий paper-прогін: бот працює годинами (перевірка memory/stability, помилки циклу
-   → ErrorLog, відновлення після рестарту процесу).
+- **Portfolio API** (`app/api/portfolio.py`): `GET /api/portfolio/summary` — повна
+  вартість (USDT + відкриті позиції), unrealized/realized PnL (сьогодні/7д/30д),
+  ROI %, просадка від піка equity-снапшотів, win rate; ціни відкритих позицій —
+  з market data з fallback на entry (не падає без Binance). `GET /api/portfolio/equity`
+  — снапшоти (нові → старі reversal, limit 10–2000).
+- **Signals journal** (`app/api/signals.py`): `GET /api/signals?limit=&min_score=&symbol=`
+  — усі оцінені сигнали (включно з відхиленими) для аналітики.
+- **Dashboard**: статус-картки (бот/режим/uptime/БД/Binance API/угоди), портфель-секція
+  з живими даними, equity-графік, останні 8 сигналів, стан системи (emergency/sync/помилка).
+- **Positions**: tabs відкриті/закриті/всі, SL/TP, unrealized PnL для відкритих,
+  realized для закритих, кнопка «закрити» (POST /api/positions/{id}/close).
+- **History**: журнал виконаних BUY/SELL ордерів з комісіями й причинами.
+- **Analytics**: агрегати портфеля (ROI, PnL 7д/30д, win rate, DD), велика equity-крива,
+  активність за днями (bar-діаграма SELL-угод).
+- **Спільний компонент** `EquityChart.tsx` — SVG-лінія, використовується Dashboard,
+  Analytics і Backtest (зелена/червона залежно від результату).
+
+## Результати тестів (PHASE 5)
+
+- Backend: **118 passed** (+5): portfolio summary математика (баланс 9500 + позиція
+  1000 → total 10500, realized −50, ROI 5%, win rate 0%), деградація без market data
+  (дефолти замість 500), equity order/capping (новіші 10 з 12, oldest→newest),
+  сигнали фільтри (min_score, symbol), порожній журнал.
+- Live: бот стартував, перший equity-снапшот записано, /api/portfolio/summary
+  повертає реальні 100 USDT, /api/signals віддає журнал (score 52–57, rejected —
+  коректно, нижче порогу 70). Браузер: Dashboard/Positions/History/Analytics
+  рендеряться з даними, 0 консольних помилок.
+
+## Наступні завдання (PHASE 6 — Dashboard polish + Error logs)
+
+1. Error-логи: `GET /api/system/errors` + UI-секція на Dashboard (останні помилки з ErrorLog).
+2. Сканер-сторінка: реальний список спостережуваних пар із сигнальними скорингами.
+3. Полірування: loader'и, порожні стани, мобільна сітка, favicon/title.
+4. Тривалий paper-прогін (24/7): моніторинг стабільності циклів, memory, ErrorLog-чистота.
 5. Оновити README + PROJECT_STATUS, коміт.
 
-Після PHASE 5: PHASE 6 (полірування Dashboard, error-логи UI, сканер-деталі), PHASE 7
-(Live Trading — за замовчуванням вимкнено, подвійне підтвердження, ліміти).
+Після PHASE 6: PHASE 7 (Live Trading — за замовчуванням вимкнено, подвійне
+підтвердження, ліміти, ідентична математика з paper).
