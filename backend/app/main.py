@@ -9,7 +9,16 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import account, auth, health, market, settings as settings_api, system
+from app.api import (
+    account,
+    auth,
+    bot as bot_api,
+    health,
+    market,
+    settings as settings_api,
+    system,
+    trading as trading_api,
+)
 from app.config import settings
 from app.core.logging import setup_logging
 from app.database import SessionLocal, dispose_db, init_db
@@ -55,12 +64,35 @@ async def lifespan(_: FastAPI):
         await ensure_defaults(session)
     logger.info("Database initialized: %s", settings.database_url.split("@")[-1])
     await _init_market_data()
+    await _init_bot_runner()
     yield
     logger.info("Shutting down")
+    from app.bot.runner import set_runner as set_bot_runner
+    from app.bot.runner import try_get_runner as try_get_bot_runner
+
+    runner = try_get_bot_runner()
+    if runner is not None:
+        try:
+            await runner.stop()
+        except Exception as exc:  # noqa: BLE001 — shutdown must continue
+            logger.warning("Bot runner stop on shutdown failed: %s", exc)
+        set_bot_runner(None)
     md = runtime._market_data  # noqa: SLF001 — module singleton teardown
     if md is not None:
         await md.close()
     await dispose_db()
+
+
+async def _init_bot_runner() -> None:
+    """Create the BotRunner singleton so bot APIs can control it."""
+    md = runtime._market_data
+    if md is None:
+        logger.warning("Bot runner not started: market data unavailable")
+        return
+    from app.bot.runner import BotRunner, set_runner
+
+    set_runner(BotRunner(md))
+    logger.info("Bot runner initialized")
 
 
 def create_app() -> FastAPI:
@@ -87,6 +119,8 @@ def create_app() -> FastAPI:
     app.include_router(settings_api.router)
     app.include_router(market.router)
     app.include_router(account.router)
+    app.include_router(bot_api.router)
+    app.include_router(trading_api.router)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:

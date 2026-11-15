@@ -55,6 +55,27 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _ensure_sqlite_columns(conn)
+
+
+# Lightweight column migrations for existing SQLite databases (create_all does
+# not touch tables that already exist). Map: table -> {column: SQL type}.
+_ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "positions": {"initial_risk": "FLOAT"},
+}
+
+
+async def _ensure_sqlite_columns(conn) -> None:
+    if not engine.url.drivername.startswith("sqlite"):
+        return
+    for table, columns in _ADDED_COLUMNS.items():
+        rows = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+        existing = {row[1] for row in rows.fetchall()}
+        for column, sql_type in columns.items():
+            if column not in existing:
+                await conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"
+                )
 
 
 async def dispose_db() -> None:

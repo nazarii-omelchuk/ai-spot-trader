@@ -83,6 +83,7 @@ class Position(Base):
     fees_paid: Mapped[float] = mapped_column(Float, default=0.0)
     stop_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
     take_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    initial_risk: Mapped[float | None] = mapped_column(Float, nullable=True)  # entry - SL, frozen for trailing
     trailing_active: Mapped[bool] = mapped_column(Boolean, default=False)
     reason_open: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason_close: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -25,3 +25,9 @@ def set_binance_online(value: bool) -> None:
 
 def is_binance_online() -> bool:
     return _binance_online
+
+
+def try_get_market_data() -> MarketDataService | None:
+    """Like get_market_data but returns None when the service was never set
+    (tests, or degraded startup). Callers must handle the offline case."""
+    return _market_data
