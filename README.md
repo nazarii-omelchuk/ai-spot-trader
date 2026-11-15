@@ -90,6 +90,8 @@ cd backend
 | Бот | `GET /api/bot/status`, `POST /api/bot/start`, `/api/bot/stop`, `/api/bot/emergency`, `/api/bot/emergency-clear` |
 | Торівля | `GET /api/positions?status=`, `POST /api/positions/{id}/close`, `GET /api/trades` |
 | Портфель | `GET /api/portfolio/summary`, `GET /api/portfolio/equity`, `GET /api/signals?limit=&min_score=&symbol=` |
+| Система | `GET /api/system/status`, `GET /api/system/errors?limit=&level=` |
+| Сканер | `GET /api/scan/latest?limit=&min_score=` — останній сигнальний скоринг по кожній парі + жива ціна |
 | Бектест | `POST /api/backtest/run` (symbol, days 1–90, every_n_bars), `GET /api/backtest/results`, `GET /api/backtest/results/{id}` (повний payload), `DELETE /api/backtest/results/{id}` |
 
 ## Безпека
@@ -107,7 +109,8 @@ cd backend
 - **PHASE 3 — Trading Engine** ✅ індикатори, strategy + Signal Score 0–100, risk gates, paper engine (комісії/slippage), SL/TP/trailing, bot runner (старт/стоп/emergency), /api/positions, /api/trades
 - **PHASE 4 — Backtesting** ✅ walk-forward прогін на історичних 5m-свічках (без lookahead, комісії + slippage), метрики (ROI, PF, DD, Sharpe), збереження результатів, UI-сторінка з equity-кривою
 - **PHASE 5 — Paper Trading + Dashboard** ✅ бот 24/7 на реальних даних, portfolio summary API, equity-графік, реальні Positions/History/Analytics, журнал сигналів
-- **PHASE 6 — Dashboard** — error-логи UI, сканер з реальними даними, полірування
+- **PHASE 6 — Dashboard** ✅ журнал помилок (API + UI), сторінка Сканер з живими скорингами, чисті стани
+- **PHASE 7 — Live Trading** — за замовчуванням вимкнено; подвійне підтвердження, ті самі ліміти ризику, що й у paper
 - **PHASE 7 — Live Trading** — тільки після тестів + явного підтвердження користувача
 
 Актуальний стан: [PROJECT_STATUS.md](PROJECT_STATUS.md)
