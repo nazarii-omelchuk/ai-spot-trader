@@ -19,12 +19,13 @@ async def read_settings(db: DBSession, _user: CurrentUser) -> BotSettingsRespons
 
 @router.put("", response_model=BotSettingsResponse)
 async def update_settings(body: BotSettings, db: DBSession, _user: CurrentUser) -> BotSettingsResponse:
-    if body.mode == "live":
+    current = await get_bot_settings(db)
+    if body.mode == "live" and current.mode != "live":
         raise HTTPException(
             status_code=400,
             detail=(
-                "Live trading is disabled: it requires LIVE_TRADING_ENABLED=true in .env "
-                "and the Phase 7 explicit confirmation flow."
+                "Switching to live mode requires the Phase 7 confirmation flow: "
+                "POST /api/bot/mode with the double confirmation."
             ),
         )
     row = await save_bot_settings(db, body)

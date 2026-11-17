@@ -8,6 +8,7 @@ import type {
   BotSettingsResponse,
   ErrorLogItem,
   Health,
+  ModeSwitchResponse,
   PortfolioSummary,
   PositionItem,
   ScanItem,
@@ -72,3 +73,7 @@ export const fetchErrorLogs = (limit = 30, level: '' | 'ERROR' | 'WARNING' = '')
   )
 export const fetchScanLatest = (limit = 50, minScore = 0) =>
   api.get<{ count: number; items: ScanItem[] }>(`/scan/latest?limit=${limit}&min_score=${minScore}`)
+
+// Live trading mode (PHASE 7)
+export const switchBotMode = (mode: 'paper' | 'live', confirm = '') =>
+  api.post<ModeSwitchResponse>('/bot/mode', { mode, confirm })

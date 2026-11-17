@@ -64,6 +64,25 @@ class UserResponse(BaseModel):
 
 
 # --- Bot settings ---
+class ModeSwitchRequest(BaseModel):
+    """PHASE 7: switch the trading mode.
+
+    ``confirm`` must be the exact phrase CONFIRM_PHRASE ("I UNDERSTAND") on
+    BOTH calls of the double-confirmation flow when targeting live mode.
+    """
+
+    mode: Literal["paper", "live"]
+    confirm: str = Field("", max_length=128)
+
+
+class ModeSwitchResponse(BaseModel):
+    mode: str
+    status: Literal["switched", "armed", "unchanged", "confirmation_required"]
+    message: str
+    confirmation_required: bool = False
+    confirm_phrase: str = ""
+
+
 class RiskSettings(BaseModel):
     """Risk Manager parameters (master prompt section 6)."""
 

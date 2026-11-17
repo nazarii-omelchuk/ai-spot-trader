@@ -7,9 +7,9 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DBSession
 from app.bot.runner import try_get_runner
 from app.config import settings
-from app.models import Position, SignalRecord, Trade
-from app.schemas import BotStateResponse
-from app.services.settings import get_bot_state
+from app.models import ErrorLog, Position, SignalRecord, Trade
+from app.schemas import BotStateResponse, ModeSwitchRequest, ModeSwitchResponse
+from app.services.settings import get_bot_settings, get_bot_state
 
 router = APIRouter(prefix="/api/bot", tags=["bot"])
 
@@ -60,10 +60,107 @@ async def start_bot(db: DBSession, _user: CurrentUser):
             status_code=400,
             detail="Live trading is disabled (LIVE_TRADING_ENABLED=false). Paper mode only.",
         )
+    if state.mode == "live" and not settings.binance_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Live mode requires Binance API keys (read + spot trade permissions).",
+        )
     ok, message = await _runner_or_404().start()
     if not ok:
         raise HTTPException(status_code=409, detail=message)
     return {"status": "ok", "message": message}
+
+
+@router.post("/mode", response_model=ModeSwitchResponse)
+async def switch_mode(body: ModeSwitchRequest, db: DBSession, _user: CurrentUser):
+    """Switch trading mode. Switching TO live requires the PHASE 7 double
+    confirmation: two separate calls, both carrying the exact confirm phrase,
+    the second within 60 seconds of the first. Additional hard gates:
+    LIVE_TRADING_ENABLED=true in the environment, Binance API keys present,
+    the bot loop must be stopped and no open positions may exist."""
+    from app.services import confirm as confirm_svc
+    from app.services.settings import save_bot_settings
+
+    current = await get_bot_settings(db)
+    state = await get_bot_state(db)
+
+    if body.mode == current.mode:
+        await confirm_svc.clear(db)
+        return ModeSwitchResponse(
+            mode=current.mode, status="unchanged",
+            message=f"Already in {current.mode} mode",
+        )
+
+    if body.mode == "paper":
+        await save_bot_settings(db, current.model_copy(update={"mode": "paper"}))
+        state.mode = "paper"
+        await db.commit()
+        await confirm_svc.clear(db)
+        return ModeSwitchResponse(
+            mode="paper", status="switched",
+            message="Switched to PAPER mode",
+        )
+
+    # --- target mode: LIVE (every gate below is intentional) ---
+    if not settings.live_trading_enabled:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Live trading is disabled in the environment "
+                "(LIVE_TRADING_ENABLED=false). Enable it explicitly in backend/.env."
+            ),
+        )
+    if not settings.binance_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Live mode requires Binance API keys with spot trading permission.",
+        )
+    runner = try_get_runner()
+    if runner is not None and runner.is_running:
+        raise HTTPException(
+            status_code=409, detail="Stop the bot before switching to live mode."
+        )
+    open_count = len(
+        (await db.scalars(select(Position).where(Position.status == "open"))).all()
+    )
+    if open_count:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Close all open positions first ({open_count} open).",
+        )
+    if body.confirm.strip() != confirm_svc.CONFIRM_PHRASE:
+        raise HTTPException(
+            status_code=400,
+            detail=f'Confirmation required: repeat the exact phrase "{confirm_svc.CONFIRM_PHRASE}".',
+        )
+
+    executed = await confirm_svc.consume_or_arm(db)
+    if not executed:
+        return ModeSwitchResponse(
+            mode="paper", status="armed",
+            message=(
+                "First confirmation received. Repeat the request with the same "
+                "phrase within 60 seconds to activate LIVE trading."
+            ),
+            confirmation_required=True,
+            confirm_phrase=confirm_svc.CONFIRM_PHRASE,
+        )
+
+    await save_bot_settings(db, current.model_copy(update={"mode": "live"}))
+    state.mode = "live"
+    await db.commit()
+    db.add(
+        ErrorLog(
+            level="WARNING",
+            source="mode_switch",
+            message="LIVE trading ACTIVATED: real funds on Binance Spot",
+        )
+    )
+    await db.commit()
+    return ModeSwitchResponse(
+        mode="live", status="switched",
+        message="LIVE mode activated. Start the bot to trade with real funds.",
+    )
 
 
 @router.post("/stop")

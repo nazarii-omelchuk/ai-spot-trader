@@ -254,3 +254,13 @@ export interface ScanItem {
   price: number | null
   signal_at: string
 }
+
+// --- Live trading mode (PHASE 7) ---
+
+export interface ModeSwitchResponse {
+  mode: string
+  status: 'switched' | 'armed' | 'unchanged' | 'confirmation_required'
+  message: string
+  confirmation_required: boolean
+  confirm_phrase: string
+}

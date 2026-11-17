@@ -41,7 +41,24 @@ async def portfolio_summary(db: DBSession, _user: CurrentUser):
             except Exception:  # noqa: BLE001 — degrade to entry price
                 continue
 
-    summary = await get_portfolio_summary(db, settings, prices, mode=mode)
+    # Live mode values the REAL Binance USDT free balance (PHASE 7); paper
+    # keeps the simulated wallet. 0.0 on failure - honest degradation.
+    usdt_balance: float | None = None
+    if mode == "live":
+        if md is not None:
+            try:
+                balances = await md.rest.account_balances()
+                usdt_balance = next(
+                    (b.free for b in balances if b.asset.upper() == "USDT"), 0.0
+                )
+            except Exception:  # noqa: BLE001
+                usdt_balance = 0.0
+        else:
+            usdt_balance = 0.0
+
+    summary = await get_portfolio_summary(
+        db, settings, prices, mode=mode, usdt_balance=usdt_balance
+    )
     return {
         "mode": summary.mode,
         "usdt_balance": summary.usdt_balance,

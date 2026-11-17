@@ -67,8 +67,33 @@ async def get_portfolio_summary(
     bot_settings: BotSettings,
     prices: dict[str, float],
     mode: str = "paper",
+    usdt_balance: float | None = None,
+    initial_balance: float | None = None,
 ) -> PortfolioSummary:
+    """Portfolio valuation for one mode.
+
+    Paper: balances come from the simulated ``portfolio_paper`` state.
+    Live (PHASE 7): the caller passes the REAL Binance USDT free balance; the
+    baseline for ROI is the first equity snapshot recorded in live mode (the
+    balance seen when live started), falling back to the current balance.
+    """
     state = await load_paper_state(db)
+    live = mode == "live" and usdt_balance is not None
+    if live:
+        current_usdt = usdt_balance
+        if initial_balance is not None:
+            initial = initial_balance
+        else:
+            first_snapshot = await db.scalar(
+                select(EquitySnapshot.total_value)
+                .where(EquitySnapshot.mode == mode)
+                .order_by(EquitySnapshot.id.asc())
+                .limit(1)
+            )
+            initial = first_snapshot if first_snapshot is not None else current_usdt
+    else:
+        current_usdt = state.usdt
+        initial = state.initial
 
     open_positions = (
         await db.scalars(select(Position).where(Position.status == "open", Position.mode == mode))
@@ -96,12 +121,12 @@ async def get_portfolio_summary(
     pnl_7d = sum(p.pnl or 0.0 for p in closed_positions if p.closed_at and p.closed_at >= week_ago)
     pnl_30d = sum(p.pnl or 0.0 for p in closed_positions if p.closed_at and p.closed_at >= month_ago)
 
-    total_value = state.usdt + positions_value
-    roi = (total_value - state.initial) / state.initial * 100.0 if state.initial > 0 else 0.0
+    total_value = current_usdt + positions_value
+    roi = (total_value - initial) / initial * 100.0 if initial > 0 else 0.0
 
     # Drawdown vs the best equity snapshot so far.
     peak = await db.scalar(select(func.max(EquitySnapshot.total_value)).where(EquitySnapshot.mode == mode))
-    peak = peak if peak is not None else max(total_value, state.initial)
+    peak = peak if peak is not None else max(total_value, initial)
     drawdown_pct = max(0.0, (peak - total_value) / peak * 100.0) if peak > 0 else 0.0
 
     wins = sum(1 for p in closed_positions if (p.pnl or 0.0) > 0)
@@ -109,8 +134,8 @@ async def get_portfolio_summary(
 
     return PortfolioSummary(
         mode=mode,
-        usdt_balance=round(state.usdt, 8),
-        initial_balance=state.initial,
+        usdt_balance=round(current_usdt, 8),
+        initial_balance=initial,
         open_positions_value=round(positions_value, 8),
         total_value=round(total_value, 8),
         unrealized_pnl=round(unrealized, 8),

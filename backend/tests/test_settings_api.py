@@ -38,7 +38,7 @@ async def test_live_mode_rejected(auth_client):
     current["mode"] = "live"
     resp = await auth_client.put("/api/settings", json=current)
     assert resp.status_code == 400
-    assert "Live trading is disabled" in resp.json()["detail"]
+    assert "/api/bot/mode" in resp.json()["detail"]
 
 
 async def test_settings_validation_bounds(auth_client):

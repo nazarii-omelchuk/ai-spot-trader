@@ -21,13 +21,13 @@ from app.market.data import MarketDataService
 from app.models import BotState, ErrorLog, Position, SignalRecord, utcnow
 from app.portfolio.manager import (
     get_portfolio_summary,
-    load_paper_state,
     write_equity_snapshot,
 )
 from app.risk.manager import RiskManager
 from app.schemas import BotSettings
 from app.services.settings import get_bot_settings
 from app.strategy.engine import StrategyEngine
+from app.trading.live import LiveEngine, LiveOrderError
 from app.trading.manager import TradingManager
 from app.trading.paper import InsufficientFunds, PaperEngine
 
@@ -48,10 +48,8 @@ class BotRunner:
         self._settings = BotSettings()
         self._strategy = StrategyEngine(market_data, self._settings)
         self._risk = RiskManager(self._settings)
-        self._paper = PaperEngine(
-            fee_bps=self._settings.fees.taker_bps, slippage_bps=5.0
-        )
-        self._trading = TradingManager(self._paper, mode="paper")
+        self._engine = self._build_engine(self._settings)
+        self._trading = TradingManager(self._engine, mode="paper")
 
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
@@ -73,15 +71,45 @@ class BotRunner:
     def trading_manager(self) -> TradingManager:
         return self._trading
 
+    def _build_engine(self, settings: BotSettings):
+        """Trading engine per mode: paper simulation or real Binance orders.
+
+        LiveEngine is only constructed when the environment explicitly enables
+        it (LIVE_TRADING_ENABLED=true) AND API keys are configured; the API and
+        start() double-check this before any live order can be sent. A live
+        setting without the environment flag raises loudly - it must never
+        silently degrade to simulated fills.
+        """
+        from app.config import settings as app_config
+
+        if settings.mode == "live":
+            if not app_config.live_trading_enabled or not app_config.binance_configured:
+                raise RuntimeError(
+                    "Bot settings request LIVE mode, but it is not enabled "
+                    "(LIVE_TRADING_ENABLED=false) or Binance API keys are missing. "
+                    "Switch back to paper or fix the environment."
+                )
+            return LiveEngine(rest=self._market.rest, fee_bps=settings.fees.taker_bps)
+        return PaperEngine(fee_bps=settings.fees.taker_bps, slippage_bps=5.0)
+
     async def start(self) -> tuple[bool, str]:
         if self._emergency_event.is_set():
-            return False, "Emergency stop is active — clear it first"
+            return False, "Emergency stop is active - clear it first"
         if self.is_running:
             return False, "Bot is already running"
 
         async with self._session() as db:
             state = await self._get_state(db)
             settings = await get_bot_settings(db)
+            # Defense in depth: the API endpoint already refuses live starts
+            # without the env flag / keys; the runner refuses again.
+            if settings.mode == "live":
+                from app.config import settings as app_config
+
+                if not app_config.live_trading_enabled:
+                    return False, "Live trading is disabled (LIVE_TRADING_ENABLED=false)"
+                if not app_config.binance_configured:
+                    return False, "Live mode requires Binance API keys"
             self._apply_settings(settings)
             state.mode = settings.mode
             state.status = "running"
@@ -215,7 +243,7 @@ class BotRunner:
 
             # 4) Periodic equity snapshot.
             if now - self._last_snapshot > SNAPSHOT_INTERVAL_SEC:
-                summary = await get_portfolio_summary(db, settings, await self._price_map())
+                summary = await self._summary(db, settings)
                 await write_equity_snapshot(db, summary)
                 self._last_snapshot = now
 
@@ -225,7 +253,7 @@ class BotRunner:
         if not self._watchlist:
             return
         window = self._next_watch_window()
-        summary = await get_portfolio_summary(db, settings, await self._price_map())
+        summary = await self._summary(db, settings)
         state_row = state
 
         for symbol in window:
@@ -273,7 +301,7 @@ class BotRunner:
             return False
         try:
             signal_id = await self._persist_signal(db, settings, signal, accepted=True)
-            position = await self._paper.open_long(
+            position = await self._engine.open_long(
                 db,
                 symbol=signal.symbol,
                 quote_amount=decision.position_quote,
@@ -288,7 +316,7 @@ class BotRunner:
         except InsufficientFunds as exc:
             logger.warning("Open %s rejected: %s", signal.symbol, exc)
             return False
-        except (ValueError, FilterError) as exc:
+        except (ValueError, FilterError, LiveOrderError) as exc:
             logger.warning("Open %s rejected: %s", signal.symbol, exc)
             return False
         except Exception:  # noqa: BLE001
@@ -365,6 +393,31 @@ class BotRunner:
                 prices[symbol] = price
         return prices
 
+    async def _summary(self, db, settings: BotSettings):
+        """Portfolio summary for the current mode; live mode values the real
+        Binance USDT free balance (never the simulated paper wallet)."""
+        prices = await self._price_map()
+        usdt: float | None = None
+        if settings.mode == "live":
+            usdt = await self._live_usdt_balance()
+        return await get_portfolio_summary(
+            db, settings, prices, mode=settings.mode, usdt_balance=usdt
+        )
+
+    async def _live_usdt_balance(self) -> float:
+        """Real USDT free balance; 0.0 on failure (sizing then refuses new
+        entries instead of guessing) with the reason logged."""
+        try:
+            balances = await self._market.rest.account_balances()
+        except Exception as exc:  # noqa: BLE001 - degraded valuation, honest
+            logger.warning("Live balance fetch failed: %s", exc)
+            await self._record_error(f"Live balance fetch failed: {exc.__class__.__name__}: {exc}")
+            return 0.0
+        for balance in balances:
+            if balance.asset.upper() == "USDT":
+                return balance.free
+        return 0.0
+
     async def _safe_price(self, symbol: str) -> float | None:
         try:
             return await self._market.last_price(symbol)
@@ -383,8 +436,10 @@ class BotRunner:
         self._settings = settings
         self._strategy.update_settings(settings)
         self._risk.update_settings(settings)
-        self._paper = PaperEngine(fee_bps=settings.fees.taker_bps, slippage_bps=5.0)
-        self._trading._engine = self._paper  # noqa: SLF001 — same engine swap
+        engine = self._build_engine(settings)  # may raise: loud, honest failure
+        self._engine = engine
+        self._trading._engine = engine  # noqa: SLF001 - same engine swap
+        self._trading._mode = settings.mode  # noqa: SLF001 - positions reload per mode
 
     async def _get_state(self, db: AsyncSession) -> BotState:
         state = await db.get(BotState, 1)

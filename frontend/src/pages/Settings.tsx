@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { fetchBotSettings, saveBotSettings } from '../api'
+import { fetchBotSettings, fetchSystemStatus, saveBotSettings, switchBotMode } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import type { BotSettings } from '../types'
+
+const CONFIRM_PHRASE = 'I UNDERSTAND'
 
 const TIMEFRAMES = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'] as const
 
@@ -59,6 +61,179 @@ function SelectField({ label, value, options, onChange }: SelectFieldProps) {
         ))}
       </select>
     </label>
+  )
+}
+
+function ModeSection({
+  mode,
+  onModeChanged,
+}: {
+  mode: 'paper' | 'live'
+  onModeChanged: (mode: 'paper' | 'live') => void
+}) {
+  const system = usePolling(fetchSystemStatus, 15000)
+  const [showModal, setShowModal] = useState(false)
+  const [phrase, setPhrase] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [modalError, setModalError] = useState<string | null>(null)
+
+  const liveEnabled = system.data?.live_trading_enabled ?? false
+  const keysOk = system.data?.binance_configured ?? false
+  const canSwitch = liveEnabled && keysOk
+
+  const switchToLive = async () => {
+    setBusy(true)
+    setModalError(null)
+    try {
+      // Double confirmation: two separate calls, both with the exact phrase.
+      const first = await switchBotMode('live', phrase)
+      if (first.status === 'armed') {
+        const second = await switchBotMode('live', phrase)
+        if (second.status === 'switched') {
+          onModeChanged('live')
+          setShowModal(false)
+          setPhrase('')
+        } else {
+          setModalError(second.message)
+        }
+      } else if (first.status === 'switched') {
+        onModeChanged('live')
+        setShowModal(false)
+        setPhrase('')
+      } else {
+        setModalError(first.message)
+      }
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Помилка перемикання режиму')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const backToPaper = async () => {
+    setBusy(true)
+    try {
+      const resp = await switchBotMode('paper')
+      if (resp.status === 'switched' || resp.status === 'unchanged') {
+        onModeChanged('paper')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section
+      className={`card border ${
+        mode === 'live' ? 'border-rose-800/60' : ''
+      }`}
+    >
+      <h2 className="mb-3 text-sm font-semibold text-zinc-200">Режим торгівлі</h2>
+      {mode === 'live' && (
+        <div className="mb-3 rounded border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
+          LIVE Trading активний: бот торгує реальними коштами на Binance Spot.
+          SL/TP виконуються ботом як market-ордери. Прибуток не гарантовано.
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-4 text-xs lg:grid-cols-4">
+        <div>
+          <div className="stat-label">Поточний режим</div>
+          <div className={`mt-1 font-mono text-sm ${mode === 'live' ? 'text-rose-400' : 'text-sky-400'}`}>
+            {mode.toUpperCase()}
+          </div>
+        </div>
+        <div>
+          <div className="stat-label">LIVE у конфігу (.env)</div>
+          <div className={`mt-1 font-mono text-sm ${liveEnabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+            {liveEnabled ? 'ENABLED' : 'DISABLED'}
+          </div>
+        </div>
+        <div>
+          <div className="stat-label">Binance API ключі</div>
+          <div className={`mt-1 font-mono text-sm ${keysOk ? 'text-emerald-400' : 'text-zinc-500'}`}>
+            {keysOk ? 'НАЛАШТОВАНІ' : 'ВІДСУТНІ'}
+          </div>
+        </div>
+        <div className="flex items-end justify-end">
+          {mode === 'live' ? (
+            <button className="btn btn-secondary" disabled={busy} onClick={() => void backToPaper()}>
+              {busy ? '...' : 'Повернутись на PAPER'}
+            </button>
+          ) : canSwitch ? (
+            <button
+              className="btn border-rose-800/60 bg-rose-950/40 text-rose-300 hover:bg-rose-900/40"
+              onClick={() => {
+                setModalError(null)
+                setShowModal(true)
+              }}
+            >
+              Увімкнути LIVE
+            </button>
+          ) : (
+            <span className="text-[10px] text-zinc-600">
+              LIVE вимкнено{!liveEnabled ? ': LIVE_TRADING_ENABLED=false у backend/.env' : ''}
+              {!keysOk && liveEnabled ? ': додайте Binance API ключі' : ''}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {showModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-lg rounded border border-rose-900/60 bg-zinc-950 p-5">
+            <h3 className="mb-2 text-base font-semibold text-rose-400">
+              Увімкнути LIVE Trading?
+            </h3>
+            <div className="space-y-2 text-xs text-zinc-400">
+              <p>
+                Це перемикає бота на торгівлю <strong className="text-rose-400">реальними коштами</strong> на
+                Binance Spot. Кожна угода виконується як справжній market-ордер з вашого акаунта.
+              </p>
+              <ul className="list-inside list-disc space-y-1 text-zinc-500">
+                <li>Прибуток НЕ гарантовано — можливі збитки, включно з усіма інвестованими коштами</li>
+                <li>Ризик-ліміти (0.75%/угода, макс. 3 позиції, 2%/день, 10% просадка) залишаються активними</li>
+                <li>SL/TP контролюються ботом (цикл 30с) — при збої мережі позиція може залишитись без захисту</li>
+              </ul>
+            </div>
+            <label className="mt-4 block">
+              <span className="stat-label">
+                Введіть фразу підтвердження (точно, без лапок): {CONFIRM_PHRASE}
+              </span>
+              <input
+                className="input mt-1 font-mono"
+                value={phrase}
+                placeholder={CONFIRM_PHRASE}
+                onChange={(e) => setPhrase(e.target.value)}
+              />
+            </label>
+            {modalError && (
+              <div className="mt-2 rounded border border-rose-900/50 bg-rose-950/30 px-2 py-1.5 text-[11px] text-rose-400">
+                {modalError}
+              </div>
+            )}
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  setShowModal(false)
+                  setPhrase('')
+                }}
+              >
+                Скасувати
+              </button>
+              <button
+                className="btn border-rose-800 bg-rose-950/60 text-rose-300 hover:bg-rose-900/60 disabled:opacity-40"
+                disabled={busy || phrase !== CONFIRM_PHRASE}
+                onClick={() => void switchToLive()}
+              >
+                {busy ? 'підтвердження...' : 'Активувати LIVE (2 підтвердження)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -133,6 +308,11 @@ export default function Settings() {
           {message.text}
         </div>
       )}
+
+      <ModeSection
+        mode={form.mode}
+        onModeChanged={(mode) => setForm({ ...form, mode })}
+      />
 
       <section className="card">
         <h2 className="mb-3 text-sm font-semibold text-zinc-200">Ризик-менеджмент</h2>
@@ -305,7 +485,8 @@ export default function Settings() {
           {saving ? 'Збереження...' : 'Зберегти налаштування'}
         </button>
         <span className="text-[10px] text-zinc-600">
-          Перемикання на LIVE буде доступне у Phase 7 після явного підтвердження.
+          Перемикання на LIVE — у секції «Режим торгівлі»: подвійне підтвердження,
+          вимкнено за замовчуванням (LIVE_TRADING_ENABLED=false).
         </span>
       </div>
     </div>

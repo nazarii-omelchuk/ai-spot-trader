@@ -248,6 +248,29 @@ class BinanceRestClient:
         data = await self._request("GET", f"{API_PREFIX}/ticker/price", params={"symbol": symbol})
         return float(data["price"])
 
+    # --- signed trading endpoints (PHASE 7, live mode only) ---
+
+    async def place_market_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+    ) -> dict[str, Any]:
+        """POST /api/v3/order - MARKET BUY/SELL, FULL response (fills + commissions).
+
+        Requires an API key with Spot Trading permission. The caller is
+        responsible for LOT_SIZE/NOTIONAL rounding before this call.
+        """
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "side": side,
+            "type": "MARKET",
+            "quantity": f"{quantity:.8f}".rstrip("0").rstrip("."),
+            "newOrderRespType": "FULL",
+        }
+        data = await self._request("POST", f"{API_PREFIX}/order", params=params, signed=True)
+        return data
+
     # --- signed account endpoints ---
 
     async def account_balances(self) -> list[Balance]:
