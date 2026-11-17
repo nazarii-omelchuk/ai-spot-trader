@@ -450,12 +450,24 @@ class BotRunner:
         return state
 
     async def _set_status(self, status: str) -> None:
-        async with self._session() as db:
-            state = await self._get_state(db)
-            state.status = status
-            if status == "stopped":
-                state.stopped_at = utcnow()
-            await db.commit()
+        """Persist the bot status; short retry so a busy database (a concurrent
+        cycle commit) can never 500 the stop/emergency control endpoints."""
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                async with self._session() as db:
+                    state = await self._get_state(db)
+                    state.status = status
+                    if status == "stopped":
+                        state.stopped_at = utcnow()
+                    await db.commit()
+                return
+            except Exception as exc:  # noqa: BLE001 — control path must survive DB hiccups
+                last_exc = exc
+                await asyncio.sleep(0.3 * (attempt + 1))
+        logger.warning(
+            "Could not persist bot status '%s' after retries: %s", status, last_exc
+        )
 
     async def _record_error(self, message: str) -> None:
         async with self._session() as db:

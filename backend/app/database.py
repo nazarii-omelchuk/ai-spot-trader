@@ -4,6 +4,7 @@ from __future__ import annotations
 import pathlib
 from collections.abc import AsyncIterator
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -31,6 +32,26 @@ engine: AsyncEngine = create_async_engine(
     echo=False,
     future=True,
 )
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def _sqlite_concurrency_pragmas(dbapi_connection, _record) -> None:
+    """SQLite write contention resilience.
+
+    The bot loop (SL/TP, signals, snapshots) and API requests write to the same
+    SQLite file concurrently. Default journal mode locks the whole database on
+    every write, so a second writer fails with 'database is locked' (observed:
+    POST /api/bot/stop 500 while a cycle was committing). WAL mode lets readers
+    proceed during writes, and busy_timeout makes a competing writer wait in
+    line instead of erroring out.
+    """
+    if not engine.url.drivername.startswith("sqlite"):
+        return
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA synchronous=NORMAL")
+    cursor.execute("PRAGMA busy_timeout=10000")
+    cursor.close()
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 

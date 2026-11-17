@@ -77,3 +77,9 @@ export const fetchScanLatest = (limit = 50, minScore = 0) =>
 // Live trading mode (PHASE 7)
 export const switchBotMode = (mode: 'paper' | 'live', confirm = '') =>
   api.post<ModeSwitchResponse>('/bot/mode', { mode, confirm })
+
+// Bot control (start / stop / emergency)
+export const startBot = () => api.post<{ status: string; message: string }>('/bot/start')
+export const stopBot = () => api.post<{ status: string; message: string }>('/bot/stop')
+export const emergencyStop = () => api.post<{ status: string; message: string }>('/bot/emergency')
+export const clearEmergencyStop = () => api.post<{ status: string; message: string }>('/bot/emergency-clear')

@@ -1,9 +1,14 @@
+import { useState } from 'react'
 import {
+  clearEmergencyStop,
+  emergencyStop,
   fetchErrorLogs,
   fetchPortfolioEquity,
   fetchPortfolioSummary,
   fetchSignals,
   fetchSystemStatus,
+  startBot,
+  stopBot,
 } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import Stat from '../components/Stat'
@@ -181,8 +186,107 @@ function ErrorsSection() {
   )
 }
 
+function BotControls({
+  running,
+  emergency,
+  mode,
+  onRefresh,
+}: {
+  running: boolean
+  emergency: boolean
+  mode: string
+  onRefresh: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [armEmergency, setArmEmergency] = useState(false)
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const run = async (fn: () => Promise<{ message?: string }>) => {
+    setBusy(true)
+    setFeedback(null)
+    try {
+      const resp = await fn()
+      setFeedback({ ok: true, text: resp.message ?? 'Виконано' })
+      onRefresh()
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Помилка запиту' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onEmergencyClick = () => {
+    if (!armEmergency) {
+      setArmEmergency(true)
+      window.setTimeout(() => setArmEmergency(false), 4000)
+      return
+    }
+    setArmEmergency(false)
+    void run(emergencyStop)
+  }
+
+  return (
+    <section className={`card ${emergency ? 'border-rose-900/60' : ''}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-zinc-200">Керування ботом</h2>
+          <p className="text-[10px] text-zinc-600">
+            цикл 30с · SL/TP тримає бот · режим: {mode.toUpperCase()}
+            {emergency ? ' · Emergency stop активний — нові угоди заблоковані' : ''}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            className="btn btn-primary"
+            disabled={busy || running}
+            onClick={() => void run(startBot)}
+          >
+            {busy ? '...' : 'Стартувати'}
+          </button>
+          <button
+            className="btn btn-secondary"
+            disabled={busy || !running}
+            onClick={() => void run(stopBot)}
+          >
+            Зупинити
+          </button>
+          {emergency ? (
+            <button
+              className="btn border-amber-800/60 bg-amber-950/40 text-amber-300 hover:bg-amber-900/40"
+              disabled={busy}
+              onClick={() => void run(clearEmergencyStop)}
+            >
+              Зняти Emergency stop
+            </button>
+          ) : (
+            <button
+              className="btn border-rose-800/60 bg-rose-950/40 text-rose-300 hover:bg-rose-900/40"
+              disabled={busy}
+              onClick={onEmergencyClick}
+            >
+              {armEmergency ? 'Підтвердити Emergency?' : 'Emergency stop'}
+            </button>
+          )}
+        </div>
+      </div>
+      {feedback && (
+        <div
+          className={`mt-3 rounded border px-3 py-2 text-xs ${
+            feedback.ok
+              ? 'border-emerald-900/50 bg-emerald-950/30 text-emerald-400'
+              : 'border-rose-900/50 bg-rose-950/30 text-rose-400'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+    </section>
+  )
+}
+
 export default function Dashboard() {
-  const { data, error, loading } = usePolling(fetchSystemStatus, 10000)
+  const status = usePolling(fetchSystemStatus, 10000)
+  const { data, error, loading } = status
   const summary = usePolling(fetchPortfolioSummary, 10000)
 
   return (
@@ -228,6 +332,13 @@ export default function Dashboard() {
           value={`${summary.data?.total_trades ?? 0} / ${fmt(summary.data?.win_rate_pct, 1)}%`}
         />
       </section>
+
+      <BotControls
+        running={data?.bot.status === 'running'}
+        emergency={data?.bot.emergency_stop ?? false}
+        mode={data?.bot.mode ?? 'paper'}
+        onRefresh={status.refresh}
+      />
 
       <PortfolioSection summary={summary.data} />
       <EquitySection />
