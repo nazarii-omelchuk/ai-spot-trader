@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DBSession
+from app.market.universe import is_stable_quote
 from app.models import SignalRecord
 from app.services.runtime import try_get_market_data
 
@@ -35,6 +36,10 @@ async def latest_scan(
     md = try_get_market_data()
     items: list[dict] = []
     for symbol, sig in latest.items():
+        # Stablecoin pairs are never traded; stale journal rows (scored before
+        # the universe filter existed) must not surface in the scanner either.
+        if is_stable_quote(symbol):
+            continue
         if sig.score < min_score:
             continue
         price: float | None = None

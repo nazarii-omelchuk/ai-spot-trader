@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exchange.filters import FilterError, SymbolInfo
 from app.market.data import MarketDataService
+from app.market.universe import is_stable_quote
 from app.models import BotState, ErrorLog, Position, SignalRecord, utcnow
 from app.portfolio.manager import (
     get_portfolio_summary,
@@ -38,8 +39,6 @@ WATCHLIST_REFRESH_SEC = 900
 CYCLE_INTERVAL_SEC = 30
 SYMBOLS_PER_CYCLE = 20
 _MIN_SCORE_TO_RECORD = 50.0
-
-from app.market.universe import STABLE_BASES as _STABLE_BASES
 
 
 class BotRunner:
@@ -360,7 +359,7 @@ class BotRunner:
             t
             for t in tickers
             if t.symbol.endswith("USDT")
-            and t.symbol[:-4] not in _STABLE_BASES
+            and not is_stable_quote(t.symbol)
             and t.quote_volume >= settings.scanner.min_quote_volume_24h
         ]
         usdt.sort(key=lambda t: t.quote_volume, reverse=True)

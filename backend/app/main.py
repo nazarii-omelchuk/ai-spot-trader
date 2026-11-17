@@ -48,9 +48,9 @@ async def _init_market_data() -> None:
         return
     try:
         top = await md.rest.ticker_24h()
-        from app.bot.runner import _STABLE_BASES  # noqa: SLF001 — shared universe constant
+        from app.market.universe import is_stable_quote
 
-        usdt = [t.symbol for t in top if t.symbol.endswith("USDT") and t.symbol[:-4] not in _STABLE_BASES]
+        usdt = [t.symbol for t in top if t.symbol.endswith("USDT") and not is_stable_quote(t.symbol)]
         usdt.sort(key=lambda s: next(t.quote_volume for t in top if t.symbol == s), reverse=True)
         watch = usdt[:10]
         await md.ensure_symbol_infos(watch)

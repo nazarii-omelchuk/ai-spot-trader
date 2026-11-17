@@ -54,3 +54,27 @@ async def test_scan_latest_per_symbol(auth_client):
     filtered = (await auth_client.get("/api/scan/latest", params={"min_score": 80})).json()
     assert filtered["count"] == 1
     assert filtered["items"][0]["symbol"] == "BTCUSDT"
+
+
+async def test_scan_never_shows_stablecoins(auth_client):
+    """Stable pairs are never traded and must never surface - even stale
+    journal rows from before the universe filter existed."""
+    from app.database import SessionLocal
+
+    async with SessionLocal() as db:
+        db.add_all(
+            [
+                SignalRecord(symbol="BTCUSDT", direction="LONG", score=85.0, created_at=utcnow()),
+                # Stale entries: BFUSDUSDT scored before the watchlist filter,
+                # XUSDUSDT from a newer listing missing from the explicit list.
+                SignalRecord(symbol="BFUSDUSDT", direction="LONG", score=90.0, created_at=utcnow()),
+                SignalRecord(symbol="XUSDUSDT", direction="LONG", score=95.0, created_at=utcnow()),
+            ]
+        )
+        await db.commit()
+
+    resp = await auth_client.get("/api/scan/latest")
+    assert resp.status_code == 200
+    body = resp.json()
+    symbols = {i["symbol"] for i in body["items"]}
+    assert symbols == {"BTCUSDT"}

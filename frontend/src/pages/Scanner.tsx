@@ -5,6 +5,10 @@ import type { ScanItem } from '../types'
 
 function fmt(v: number | null | undefined, digits = 4): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—'
+  // Sub-cent prices (LUNC, PEPE...) need significant digits, not fixed decimals.
+  if (v > 0 && Math.abs(v) < 0.01) {
+    return v.toLocaleString('uk-UA', { maximumSignificantDigits: 4 })
+  }
   return v.toLocaleString('uk-UA', { maximumFractionDigits: digits })
 }
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from app.exchange.filters import FilterError, SymbolInfo
 from app.exchange.filters import validate_and_round_quantity, validate_notional
+from app.market.universe import is_stable_quote
 from app.schemas import BotSettings
 
 
@@ -106,6 +107,12 @@ class RiskManager:
             return RiskDecision(False, "Emergency stop is active")
         if not bot_running:
             return RiskDecision(False, "Bot is not running")
+
+        # Stablecoin gate --------------------------------------------------
+        # The bot never trades dollar-pegged assets (no edge, no volatility);
+        # this is the hard barrier behind the watchlist universe filter.
+        if is_stable_quote(symbol):
+            return RiskDecision(False, f"{symbol} is a stablecoin pair - never traded")
 
         # Portfolio gates -------------------------------------------------
         if open_positions >= risk.max_open_positions:

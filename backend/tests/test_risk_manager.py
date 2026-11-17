@@ -129,6 +129,18 @@ class TestEntryGates:
         assert decision.allowed is False
         assert "drawdown" in decision.reason
 
+    def test_stablecoin_never_traded(self):
+        rm = make_risk()
+        for symbol in ("USDCUSDT", "XUSDUSDT", "USDEUSDT", "BFUSDUSDT", "FDUSDUSDT", "USDSUSDT"):
+            kwargs = self.base_kwargs() | {"symbol": symbol}
+            decision = rm.check_entry(**kwargs)
+            assert decision.allowed is False, symbol
+            assert "stablecoin" in decision.reason
+
+        # Gold tokens are NOT stablecoins - still tradeable.
+        gold = rm.check_entry(**(self.base_kwargs() | {"symbol": "PAXGUSDT"}))
+        assert gold.allowed is True
+
     def test_bad_rr_blocks(self):
         rm = make_risk()
         # TP only 1.5% away vs SL 2% away -> RR 0.75 < 2
