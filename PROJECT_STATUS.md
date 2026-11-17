@@ -1,8 +1,27 @@
 # PROJECT STATUS — AI Spot Trader
 
-> Оновлено: 2026-11-15 · Поточний етап: **PHASE 1–6 ✅ завершено** → PHASE 7 (Live Trading, вимкнено за замовчуванням) наступна
+> Оновлено: 2026-11-17 · Поточний етап: **PHASE 1–7 ✅ завершено — усі 7 фаз готові**. Live Trading реалізований і вимкнений за замовчуванням.
 
 ## Поточний етап
+
+**PHASE 7 — Live Trading: ЗАВЕРШЕНО.** Реальні Binance Spot market-ордери
+(`LiveEngine` у `app/trading/live.py`): fills беруться з відповіді біржі
+(`executedQty`/`cummulativeQuoteQty`/комісії з `newOrderRespType=FULL`), без
+симульованого прослизання. SELL-кількість перед відправкою повторно округлюється
+вниз до LOT_SIZE (fetch exchangeInfo у момент закриття); пил-позиції (< minQty)
+відмовляються з поясненням. Перемикання на LIVE — лише через
+`POST /api/bot/mode` з подвійним підтвердженням: два окремі виклики, обидва з
+дослівною фразою `I UNDERSTAND`, другий протягом 60 с (`app/services/confirm.py`,
+pending-стан тримається в БД). Додаткові жорсткі гейти: `LIVE_TRADING_ENABLED=true`
+в оточенні (kill-switch повертає 400), наявність API-ключів, бот зупинений,
+нуль відкритих позицій. `PUT /api/settings` не може увімкнути live — лише
+редагувати параметри вже в live-режимі. Портфель у live оцінює РЕАЛЬНИЙ баланс
+USDT з Binance (0.0 при збої — розмірування тоді відмовляє входи). Live-верифікація
+з фейковими ключами: повний API-flow (armed → switched → live → назад на paper)
+та UI-flow (модальне вікно з фразою → червоний banner LIVE → повернення на PAPER);
+kill-switch повертається коректно після відновлення безпечного `.env`.
+Тести: **132 passed** (+12). В БД лишається один audit-запис ErrorLog WARNING
+«LIVE trading ACTIVATED» з верифікаційного прогону.
 
 **PHASE 6 — Error journal + Scanner: ЗАВЕРШЕНО.** `GET /api/system/errors` (журнал
 ErrorLog з фільтром за рівнем) та `GET /api/scan/latest` (останній сигнальний скоринг
@@ -26,26 +45,72 @@ backend/
 ├── requirements.txt, pyproject.toml
 ├── app/
 │   ├── main.py                 # lifespan: market data + BotRunner (set_runner), shutdown stop
-│   ├── config.py               # pydantic-settings; ключі як SecretStr
+│   ├── config.py               # pydantic-settings; ключі як SecretStr; LIVE_TRADING_ENABLED
 │   ├── database.py             # async engine, init_db + SQLite колонкова міграція (initial_risk)
 │   ├── models.py               # + Position.initial_risk (зафіксований ризик для trailing)
 │   ├── market/indicators.py    # власні EMA/RSI/MACD/ATR/BB/VWAP/VolumeSMA (11 тестів)
 │   ├── market/universe.py      # спільний фільтр стабкоїнів (runner/api/market/main)
 │   ├── strategy/engine.py      # compute_signal: score 0-100, аномалії-вето, ATR SL/TP; models.Signal
 │   ├── risk/manager.py         # position_size, RR з комісіями, гейти: позиции/день/просадка/резерв
-│   ├── portfolio/manager.py    # paper-баланс (Setting "portfolio_paper"), summary, equity snapshots
+│   ├── portfolio/manager.py    # paper-баланс, summary (+ live usdt_balance/initial), equity snapshots
 │   ├── trading/paper.py        # PaperEngine: BUY/SELL fill = price*(1±slippage), фільтри, merge-recovery
+│   ├── trading/live.py         # LiveEngine: реальні MARKET-ордери, parse_market_fill, LOT_SIZE re-round, dust
 │   ├── trading/manager.py      # TradingManager: SL/TP/trailing (+1R актив., крок 2R), reload_from_db
-│   ├── bot/runner.py           # BotRunner: цикл 30с, watchlist-сканер, сигнали ≥50 → БД, emergency
+│   ├── bot/runner.py           # BotRunner: цикл 30с, engine-factory (paper/live), _live_usdt_balance, гейти
 │   ├── backtest/engine.py      # walk-forward: resample 15m/1h/4h, gates, метрики, equity curve
 │   ├── backtest/service.py     # fetch_5m_history (пагінація по 1000) + run_and_save (BacktestResult)
-│   └── api/bot.py, trading.py, backtest.py  # /api/bot/*, /api/positions, /api/trades, /api/backtest/*
-└── tests/                      # 113 тестів pytest (усі зелені, ~1 хв)
+│   ├── exchange/client.py      # + place_market_order (signed POST /api/v3/order, FULL-відповідь)
+│   ├── services/confirm.py     # подвійне підтвердження live (armed 60с у Setting)
+│   └── api/bot.py, settings.py, portfolio.py, errors.py, scan.py, ... # + POST /api/bot/mode
+└── tests/                      # 132 тести pytest (усі зелені, ~1 хв)
 
 frontend/
-├── src/pages/Backtest.tsx      # форма прогону, список результатів, метрики, SVG equity, угоди
-└── src/api, types              # backtest-ендпоінти + типи; api.delete у client.ts
+├── src/pages/Settings.tsx      # + ModeSection: червоний banner у live, модалка з фразою I UNDERSTAND
+├── src/api, types              # + switchBotMode, ModeSwitchResponse
+└── ...                         # Dashboard / Positions / History / Analytics / Scanner / Backtest
 ```
+
+## Реалізовані функції (PHASE 7)
+
+- **LiveEngine** (`app/trading/live.py`): та сама бухгалтерія Position/Trade, що
+  PaperEngine, але fill-дані з реальної відповіді біржі. BUY: `entry_price =
+  cummulativeQuoteQty / executedQty`, комісія з `fills[].commission` (домінантний
+  asset; base → зменшує кількість, USDT → враховується у вартість, інший актив
+  (BNB) → кількість повна, USDT-еквівалент не трекається). SELL: кількість
+  повторно округлюється вниз до step_size з актуального exchangeInfo, пил →
+  `LiveOrderError` з порадою закрити вручну. Ордер, що відмовив, не створює
+  жодних записів (Position/Trade з'являються лише після успішного fill).
+- **Подвійне підтвердження** (`app/services/confirm.py` + `POST /api/bot/mode`):
+  перший виклик з фразою → `status=armed` (60 с TTL у Setting-рядку), другий у
+  вікно → `switched`. Гейти (env-прапорець → ключі → бот зупинений 409 → 0
+  позицій 409 → фраза) виконуються ДО підтвердження. Назад на PAPER — без
+  підтвердження. У live-режимі в журнал пишеться WARNING «LIVE trading ACTIVATED».
+- **Runner**: `_build_engine` для live без env-прапорця/ключів кидає RuntimeError
+  (гучна відмова, ніколи не деградує мовчки до симуляції); `start()` перевіряє
+  гейт повторно (defense in depth); equity-снапшоти в live оцінюють реальний USDT.
+- **UI Settings → «Режим торгівлі»**: статус ENABLED/DISABLED + ключі
+  НАЛАШТОВАНІ/ВІДСУТНІ з `/api/system/status`; у live — червоний banner;
+  модальне вікно з дисклеймером (можливі збитки, ризик-ліміти активні, SL/TP
+  тримає цикл бота), кнопка активна лише після точного введення `I UNDERSTAND`,
+  два послідовні `switchBotMode`; повернення на PAPER — проста кнопка.
+- **Обмеження (задокументовано)**: SL/TP виставляє бот-цикл market-ордерами в
+  обох режимах; біржовий OCO — майбутнє вдосконалення. При збої мережі позиція
+  може залишитися без захисту до відновлення циклу.
+
+## Результати тестів (PHASE 7)
+
+- Backend: **132 passed** (+12). LiveEngine 6: реальні fill-дані (ціна 1000/9.9,
+  комісія в base зменшує qty, paper-гаманець недоторканий), NOTIONAL-гейт,
+  ордер-відмова → нуль записів, pnl з реальних proceeds (1089 − 1.089 − 1000),
+  пил-SELL відмовлений (позиція відкрита), parse без fills → estimate.
+  Live-mode 6: kill-switch 400, неточна фраза відмовлена, armed→switched→live,
+  назад на paper без підтвердження (зі скиданням stale-підтвердження),
+  PUT /settings не вводить live, 409 з відкритими позиціями.
+- Live (фейкові ключі, тимчасовий `.env`): POST /api/bot/mode → armed →
+  switched, mode=live, повернення на paper; UI: модалка → фраза → LIVE
+  (червоний banner, скриншот зафіксовано) → «Повернутись на PAPER» → paper.
+  Після відновлення `LIVE_TRADING_ENABLED=false`: kill-switch 400, бот у paper
+  запущений (loop_alive=True), консоль чиста (єдиний 400 — сам kill-switch тест).
 
 ## Реалізовані функції (PHASE 4)
 
@@ -150,21 +215,14 @@ frontend/
   з реальними цінами; браузер: /scanner з даними, Dashboard-секція «Журнал
   помилок», 0 консольних помилок.
 
-## Наступні завдання (PHASE 7 — Live Trading, вимкнено за замовчуванням)
+## Наступні кроки (після 7 фаз)
 
-1. `LIVE_TRADING_ENABLED=false` у config (вже є) — перша лінія захисту.
-2. Друга лінія: ендпоінт перемикання режиму вимагає `confirm="I UNDERSTAND"`
-   (дослівна фраза) + повторний виклик протягом 60с (подвійне підтвердження).
-3. Live-режим використовує ту саму математику: StrategyEngine → RiskManager →
-   Binance spot ордери MARKET з LOT_SIZE/PRICE_FILTER/NOTIONAL; SL/TP тримаються
-   в БД і виставляються як OCO/stop-limit (або моніторяться циклом, якщо OCO
-   недоступний на spot API тестнету).
-4. UI: перемикач режиму в Settings з червоним banner'ом, support-текст
-   «живі гроші, ризик втрати коштів», обов'язкова згода з дисклеймером.
-5. Тести: live-блок без confirm, подвійне підтвердження, відмова при вимкненому
-   LIVE_TRADING_ENABLED, ціна/фільтри з exchangeInfo.
-6. Оновити README + PROJECT_STATUS, коміт. Тривалий paper-прогін продовжується
-   паралельно як стабільність-перевірка.
+1. **Тривалий paper-прогін 24/7** як стабільність-перевірка: стежити
+   `loop_alive`, equity-снапшоти, чистоту ErrorLog, відновлення після рестарту.
+2. **Біржовий OCO** для SL/TP замість циклу бота (усуває вікно без захисту).
+3. За бажанням: favicon/title, деплой (Docker), weight-бюджет Binance
+   (rate-ліміти), повідомлення (Telegram-бот) про угоди в live.
 
 > Дисклеймер: проєкт не гарантує прибутку. Live-режим — реальні гроші на Binance
-> Spot; увімкнення — винятково свідоме рішення користувача.
+> Spot; увімкнення — винятково свідоме рішення користувача після подвійного
+> підтвердження.

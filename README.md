@@ -86,8 +86,8 @@ cd backend
 | Система | `GET /api/system/status`, `GET /api/market/status` |
 | Ринок | `GET /api/market/ticker/{symbol}`, `/price/{symbol}`, `/top`, `/filters/{symbol}`, `/candles/{symbol}` |
 | Акаунт | `GET /api/account/balances` (signed) |
-| Налаштування | `GET /api/settings`, `PUT /api/settings` (live-режим заблоковано) |
-| Бот | `GET /api/bot/status`, `POST /api/bot/start`, `/api/bot/stop`, `/api/bot/emergency`, `/api/bot/emergency-clear` |
+| Налаштування | `GET /api/settings`, `PUT /api/settings` (введення в live через `POST /api/bot/mode`) |
+| Бот | `GET /api/bot/status`, `POST /api/bot/start`, `/api/bot/stop`, `/api/bot/emergency`, `/api/bot/emergency-clear`, `POST /api/bot/mode` (paper ↔ live, live — подвійне підтвердження) |
 | Торівля | `GET /api/positions?status=`, `POST /api/positions/{id}/close`, `GET /api/trades` |
 | Портфель | `GET /api/portfolio/summary`, `GET /api/portfolio/equity`, `GET /api/signals?limit=&min_score=&symbol=` |
 | Система | `GET /api/system/status`, `GET /api/system/errors?limit=&level=` |
@@ -102,6 +102,18 @@ cd backend
 - `SecretFilter` у логуванні редагує ключі/секрети з будь-яких лог-записів.
 - Live Trading вимкнено за замовчуванням (`LIVE_TRADING_ENABLED=false`).
 
+## Live Trading (як увімкнути)
+
+1. У `backend/.env`: `LIVE_TRADING_ENABLED=true` + реальні `BINANCE_API_KEY/SECRET`
+   (права Read + Spot Trading, без Withdrawals), перезапустити backend.
+2. У UI: Налаштування → «Режим торгівлі» → перевірити статуси `ENABLED` і
+   `НАЛАШТОВАНІ`, зупинити бот і переконатися, що немає відкритих позицій.
+3. «Увімкнути LIVE» → у модальному вікні ввести дослівно `I UNDERSTAND` →
+   кнопка виконує **два** послідовні підтвердження (другий — протягом 60 с).
+4. Стартувати бот. SL/TP тримає цикл бота market-ордерами; ризик-ліміти
+   (0.75%/угода, ≤3 позиції, 2%/день, 10% просадка, резерв USDT) діють як у paper.
+5. Повернення: «Повернутись на PAPER» — підтвердження не потрібне.
+
 ## Roadmap
 
 - **PHASE 1 — Foundation** ✅ структура, конфіг, БД, auth, health/system/settings API, UI-скелет (порт 5273)
@@ -110,7 +122,6 @@ cd backend
 - **PHASE 4 — Backtesting** ✅ walk-forward прогін на історичних 5m-свічках (без lookahead, комісії + slippage), метрики (ROI, PF, DD, Sharpe), збереження результатів, UI-сторінка з equity-кривою
 - **PHASE 5 — Paper Trading + Dashboard** ✅ бот 24/7 на реальних даних, portfolio summary API, equity-графік, реальні Positions/History/Analytics, журнал сигналів
 - **PHASE 6 — Dashboard** ✅ журнал помилок (API + UI), сторінка Сканер з живими скорингами, чисті стани
-- **PHASE 7 — Live Trading** — за замовчуванням вимкнено; подвійне підтвердження, ті самі ліміти ризику, що й у paper
-- **PHASE 7 — Live Trading** — тільки після тестів + явного підтвердження користувача
+- **PHASE 7 — Live Trading** ✅ реальні Binance Spot market-ордери (fills з відповіді біржі), подвійне підтвердження `I UNDERSTAND` (два виклики ≤ 60 с), kill-switch `LIVE_TRADING_ENABLED=false` за замовчуванням, ті самі ліміти ризику, що й у paper; вимкнено за замовчуванням
 
 Актуальний стан: [PROJECT_STATUS.md](PROJECT_STATUS.md)
