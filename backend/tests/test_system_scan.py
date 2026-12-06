@@ -78,3 +78,25 @@ async def test_scan_never_shows_stablecoins(auth_client):
     body = resp.json()
     symbols = {i["symbol"] for i in body["items"]}
     assert symbols == {"BTCUSDT"}
+
+
+async def test_scan_exposes_strategy_snapshot(auth_client):
+    from app.database import SessionLocal
+
+    snapshot = {
+        "strategy": "trend_pullback_v1", "phase": "confirmed",
+        "candle_time": "2026-11-17T10:00:00", "dip_atr": 1.8,
+        "entry_price": 97.0, "stop_loss": 95.0, "take_profit": 103.0,
+        "net_rr": 2.4,
+    }
+    async with SessionLocal() as db:
+        db.add(SignalRecord(symbol="BTCUSDT", direction="LONG", score=80,
+                            mode="paper", status="generated", indicators=snapshot))
+        await db.commit()
+    response = await auth_client.get("/api/scan/latest")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    for key, value in snapshot.items():
+        assert item[key] == value
+    assert item["status"] == "generated"
+    assert item["mode"] == "paper"

@@ -21,10 +21,24 @@ def sma(series: pd.Series, period: int) -> pd.Series:
     return series.rolling(window=period, min_periods=period).mean()
 
 
+def _wilder_average(series: pd.Series, period: int) -> pd.Series:
+    """SMA seed over the first full period, then Wilder's causal recursion."""
+    initial = series.rolling(period, min_periods=period).mean()
+    positions = np.flatnonzero(initial.notna().to_numpy())
+    if not len(positions):
+        return pd.Series(np.nan, index=series.index, dtype=float)
+    first = int(positions[0])
+    seeded = series.astype(float).copy()
+    seeded.iloc[:first] = np.nan
+    seeded.iloc[first] = initial.iloc[first]
+    return seeded.ewm(alpha=1.0 / period, adjust=False, min_periods=1).mean()
+
+
 def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     """RSI with Wilder's exponential smoothing (alpha = 1/period).
 
-    Edge cases: no losses (avg_loss == 0) => 100; no gains => 0.
+    Edge cases: gains without losses => 100; losses without gains => 0;
+    a completely flat window => 50 (neutral).
     Values inside the initial lookback window are NaN.
     """
     if period <= 1:
@@ -32,8 +46,8 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     delta = series.diff()
     gain = delta.clip(lower=0.0)
     loss = (-delta).clip(lower=0.0)
-    avg_gain = gain.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    avg_gain = _wilder_average(gain, period)
+    avg_loss = _wilder_average(loss, period)
 
     result = pd.Series(np.nan, index=series.index)
     rs = avg_gain / avg_loss
@@ -43,7 +57,7 @@ def rsi(series: pd.Series, period: int = 14) -> pd.Series:
     has_loss = valid & (avg_loss > 0)
     result[has_loss] = standard[has_loss]
     result[valid & (avg_loss == 0)] = 100.0
-    result[valid & (avg_loss == 0) & (avg_gain == 0)] = 100.0
+    result[valid & (avg_loss == 0) & (avg_gain == 0)] = 50.0
     result[valid & (avg_gain == 0) & (avg_loss > 0)] = 0.0
     return result
 
@@ -78,7 +92,7 @@ def atr(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> 
     if period <= 0:
         raise ValueError("period must be positive")
     tr = true_range(high, low, close)
-    return tr.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    return _wilder_average(tr, period)
 
 
 def bollinger(series: pd.Series, period: int = 20, num_std: float = 2.0) -> pd.DataFrame:

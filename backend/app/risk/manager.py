@@ -6,12 +6,14 @@ executor may act. The manager never touches the exchange directly.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from dataclasses import dataclass
 
 from app.exchange.filters import FilterError, SymbolInfo
 from app.exchange.filters import validate_and_round_quantity, validate_notional
 from app.market.universe import is_stable_quote
 from app.schemas import BotSettings
+from app.risk.costs import net_risk_reward, proceeds_per_quote
 
 
 @dataclass(slots=True)
@@ -45,24 +47,31 @@ class RiskManager:
         balance_usdt: float,
         entry_price: float,
         stop_loss_price: float,
+        *,
+        equity_now: float | None = None,
     ) -> float:
         """Quote amount committed so that hitting SL loses ~risk_per_trade_pct.
 
         Position Size = (risk% of balance) / (SL distance % of entry),
         then capped by the USDT reserve.
         """
-        if balance_usdt <= 0 or entry_price <= 0 or stop_loss_price <= 0:
+        equity = balance_usdt if equity_now is None else equity_now
+        if not all(math.isfinite(v) for v in (balance_usdt, entry_price, stop_loss_price, equity)):
             return 0.0
-        stop_distance_pct = abs(entry_price - stop_loss_price) / entry_price
-        if stop_distance_pct <= 0:
+        if balance_usdt <= 0 or equity <= 0 or not 0 < stop_loss_price < entry_price:
+            return 0.0
+        loss_fraction = 1 - proceeds_per_quote(entry_price, stop_loss_price,
+                                               self._settings.fees.taker_bps,
+                                               self._settings.fees.slippage_bps)
+        if not math.isfinite(loss_fraction) or loss_fraction <= 0:
             return 0.0
         risk = self._settings.risk
-        risk_amount = balance_usdt * (risk.risk_per_trade_pct / 100.0)
-        quote = risk_amount / stop_distance_pct
+        risk_amount = equity * (risk.risk_per_trade_pct / 100.0)
+        quote = risk_amount / loss_fraction
         # Never exceed the tradeable part of the balance (reserve untouched).
-        reserve = balance_usdt * (risk.usdt_reserve_pct / 100.0)
+        reserve = equity * (risk.usdt_reserve_pct / 100.0)
         tradeable = max(0.0, balance_usdt - reserve)
-        return round(min(quote, tradeable), 8)
+        return math.floor(min(quote, tradeable) * 1e8) / 1e8
 
     def expected_rr_after_fees(
         self,
@@ -71,14 +80,8 @@ class RiskManager:
         stop_loss: float,
     ) -> float | None:
         """Risk/Reward with round-trip taker fees and slippage buffer included."""
-        fees = self._settings.fees.taker_bps / 10_000.0  # 10 bps default
-        slippage = fees / 2.0  # conservative extra half-fee
-        round_trip_cost_pct = 2.0 * (fees + slippage)
-        risk = entry_price - stop_loss
-        reward = take_profit - entry_price
-        if risk <= 0 or reward <= 0:
-            return None
-        return round((reward - entry_price * round_trip_cost_pct) / risk, 3)
+        return net_risk_reward(entry_price, stop_loss, take_profit,
+                               self._settings.fees.taker_bps, self._settings.fees.slippage_bps)
 
     # ------------------------------------------------------------------ #
     # Entry gate
@@ -102,6 +105,12 @@ class RiskManager:
         bot_running: bool = False,
     ) -> RiskDecision:
         risk = self._settings.risk
+
+        if not all(math.isfinite(v) for v in (balance_usdt, equity_now, equity_peak,
+                    realized_pnl_today, entry_price, stop_loss, take_profit)):
+            return RiskDecision(False, "Non-finite risk inputs")
+        if equity_now <= 0:
+            return RiskDecision(False, "Portfolio equity unavailable")
 
         if emergency_stop:
             return RiskDecision(False, "Emergency stop is active")
@@ -131,8 +140,11 @@ class RiskManager:
             )
 
         # Daily loss gate -------------------------------------------------
-        if balance_usdt > 0 and realized_pnl_today < 0:
-            daily_loss_pct = abs(realized_pnl_today) / balance_usdt * 100.0
+        if realized_pnl_today < 0:
+            # Removing realized PnL approximates start-of-day equity without
+            # changing the denominator whenever free cash is allocated.
+            day_equity = max(equity_now - realized_pnl_today, 1e-9)
+            daily_loss_pct = abs(realized_pnl_today) / day_equity * 100.0
             if daily_loss_pct >= risk.max_daily_loss_pct:
                 return RiskDecision(
                     False,
@@ -154,7 +166,7 @@ class RiskManager:
             )
 
         # Position sizing ---------------------------------------------------
-        quote = self.position_size(balance_usdt, entry_price, stop_loss)
+        quote = self.position_size(balance_usdt, entry_price, stop_loss, equity_now=equity_now)
         if quote <= 0:
             return RiskDecision(False, "Position size computed as zero")
 

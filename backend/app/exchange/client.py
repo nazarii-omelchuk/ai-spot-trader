@@ -3,8 +3,8 @@
 Design notes:
 - Public market-data endpoints need no keys; signed endpoints use HMAC-SHA256
   with X-MBX-APIKEY header (Spot trading permission only, never withdrawals).
-- Transient failures (network errors, 5xx, 429) are retried with exponential
-  backoff honouring Retry-After; everything else is mapped to typed exceptions.
+- Read-only transient failures use bounded backoff. Mutations are sent once;
+  ambiguous execution must be reconciled by its durable client order ID.
 - Secrets are never logged (SecretFilter is active globally as a backstop).
 """
 from __future__ import annotations
@@ -45,6 +45,10 @@ class BinanceAPIError(BinanceError):
 
 class BinanceUnavailable(BinanceError):
     """Network error / 5xx after retries."""
+
+
+class ExecutionUnknown(BinanceUnavailable):
+    """A mutation may have reached the exchange. Query its durable client ID."""
 
 
 class RateLimitExceeded(BinanceError):
@@ -139,6 +143,7 @@ class BinanceRestClient:
         attempt = 0
         delay = 0.5
         last_error: Exception | None = None
+        read_only = method.upper() in {"GET", "HEAD"}
         while attempt <= self._max_retries:
             attempt += 1
             try:
@@ -151,6 +156,8 @@ class BinanceRestClient:
                     # Let httpx percent-encode params exactly once.
                     response = await self._http.request(method, path, params=params or {})
             except httpx.RequestError as exc:
+                if not read_only:
+                    raise ExecutionUnknown(f"Execution status unknown for {method} {path}; reconcile before any retry") from exc
                 last_error = BinanceUnavailable(f"Network error: {exc.__class__.__name__}")
                 logger.warning("Binance network error on %s (attempt %s)", path, attempt)
                 if attempt > self._max_retries:
@@ -165,7 +172,7 @@ class BinanceRestClient:
             if response.status_code in (429, 418):
                 retry_after = response.headers.get("Retry-After")
                 wait = min(float(retry_after) if retry_after else delay, 10.0)
-                if response.status_code == 418 or attempt > self._max_retries:
+                if not read_only or response.status_code == 418 or attempt > self._max_retries:
                     raise RateLimitExceeded(
                         f"HTTP {response.status_code}: rate limit / IP ban on {path}"
                     )
@@ -174,6 +181,8 @@ class BinanceRestClient:
                 continue
 
             if 500 <= response.status_code < 600:
+                if not read_only:
+                    raise ExecutionUnknown(f"Execution status unknown: HTTP {response.status_code} on {path}")
                 last_error = BinanceUnavailable(f"HTTP {response.status_code} on {path}")
                 if attempt > self._max_retries:
                     raise last_error
@@ -188,6 +197,8 @@ class BinanceRestClient:
                 message = str(body.get("msg", response.text[:200]))
             except Exception:
                 code, message = response.status_code, response.text[:200]
+            if not read_only and code in {-1006, -1007}:
+                raise ExecutionUnknown(f"Execution status unknown (code {code}) on {path}")
             raise BinanceAPIError(response.status_code, code, message)
 
         raise last_error or BinanceUnavailable(f"Request failed after retries: {path}")
@@ -255,6 +266,7 @@ class BinanceRestClient:
         symbol: str,
         side: str,
         quantity: float,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
         """POST /api/v3/order - MARKET BUY/SELL, FULL response (fills + commissions).
 
@@ -268,8 +280,46 @@ class BinanceRestClient:
             "quantity": f"{quantity:.8f}".rstrip("0").rstrip("."),
             "newOrderRespType": "FULL",
         }
+        if client_order_id:
+            params["newClientOrderId"] = client_order_id
         data = await self._request("POST", f"{API_PREFIX}/order", params=params, signed=True)
         return data
+
+    async def book_ticker(self, symbol: str) -> dict[str, float]:
+        row = await self._request("GET", f"{API_PREFIX}/ticker/bookTicker", {"symbol": symbol})
+        return {"bid": float(row["bidPrice"]), "ask": float(row["askPrice"])}
+
+    async def query_order(self, symbol: str, client_order_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"{API_PREFIX}/order", {"symbol": symbol, "origClientOrderId": client_order_id}, signed=True)
+
+    async def cancel_order(self, symbol: str, client_order_id: str) -> dict[str, Any]:
+        return await self._request("DELETE", f"{API_PREFIX}/order", {"symbol": symbol, "origClientOrderId": client_order_id}, signed=True)
+
+    async def order_trades(self, symbol: str, order_id: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"symbol": symbol, "orderId": order_id, "fromId": 0, "limit": 1000}
+        while True:
+            page = await self._request("GET", f"{API_PREFIX}/myTrades", params, signed=True)
+            rows.extend(page)
+            if len(page) < 1000:
+                return rows
+            params["fromId"] = int(page[-1]["id"]) + 1
+
+    async def place_oco(self, symbol: str, quantity: float, stop_loss: float, take_profit: float,
+                        client_order_id: str) -> dict[str, Any]:
+        return await self._request("POST", f"{API_PREFIX}/orderList/oco", {
+            "symbol": symbol, "side": "SELL", "quantity": f"{quantity:.8f}",
+            "listClientOrderId": client_order_id, "aboveClientOrderId": f"{client_order_id}t",
+            "belowClientOrderId": f"{client_order_id}s", "aboveType": "TAKE_PROFIT",
+            "aboveStopPrice": f"{take_profit:.8f}", "belowType": "STOP_LOSS",
+            "belowStopPrice": f"{stop_loss:.8f}", "newOrderRespType": "FULL",
+        }, signed=True)
+
+    async def query_order_list(self, client_order_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"{API_PREFIX}/orderList", {"origClientOrderId": client_order_id}, signed=True)
+
+    async def cancel_order_list(self, symbol: str, client_order_id: str) -> dict[str, Any]:
+        return await self._request("DELETE", f"{API_PREFIX}/orderList", {"symbol": symbol, "listClientOrderId": client_order_id}, signed=True)
 
     # --- signed account endpoints ---
 
@@ -310,6 +360,7 @@ def klines_to_dataframe(klines: list[Kline]):
                 "volume": k.volume,
                 "quote_volume": k.quote_volume,
                 "trades": k.trades,
+                "close_time": pd.to_datetime(k.close_time, unit="ms", utc=True),
             }
             for k in klines
         ],

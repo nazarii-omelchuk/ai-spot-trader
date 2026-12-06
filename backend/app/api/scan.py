@@ -48,6 +48,7 @@ async def latest_scan(
                 price = await md.last_price(symbol)
             except Exception:  # noqa: BLE001 — offline is fine, price stays None
                 price = None
+        indicators = sig.indicators or {}
         items.append(
             {
                 "symbol": symbol,
@@ -58,6 +59,16 @@ async def latest_scan(
                 "timeframe": sig.timeframe,
                 "price": price,
                 "signal_at": sig.created_at.isoformat(timespec="seconds"),
+                "mode": sig.mode,
+                "strategy": indicators.get("strategy"),
+                "phase": indicators.get("phase"),
+                "strength": indicators.get("strength"),
+                "candle_time": indicators.get("candle_time"),
+                "dip_atr": indicators.get("dip_atr"),
+                "entry_price": indicators.get("entry_price"),
+                "stop_loss": indicators.get("stop_loss"),
+                "take_profit": indicators.get("take_profit"),
+                "net_rr": indicators.get("net_rr"),
             }
         )
         if len(items) >= limit:

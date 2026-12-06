@@ -19,9 +19,19 @@ class FakeMarketData:
     def __init__(self) -> None:
         self.symbol_infos: dict[str, object] = {}
         self.calls: list[str] = []
+        self.rest = self
 
     async def ensure_symbol_infos(self, symbols: list[str]) -> None:
         self.calls.append(f"ensure:{','.join(symbols)}")
+        from tests.test_risk_manager import sample_symbol_info
+        for symbol in symbols:
+            self.symbol_infos[symbol] = sample_symbol_info()
+
+    async def book_ticker(self, symbol: str):
+        return {"bid": 100.0, "ask": 100.0}
+
+    async def ticker_24h(self):
+        return []
 
     async def start_stream(self, symbols: list[str]) -> None:
         self.calls.append(f"stream:{','.join(symbols)}")
@@ -209,10 +219,14 @@ async def test_cycle_opens_position_on_strong_signal(auth_client, runner, funded
     for _ in range(60):  # wait for the first cycle to fill (async task)
         await asyncio.sleep(0.05)
         status = (await auth_client.get("/api/bot/status")).json()
-        if status["open_positions"] == 1:
+        if status["open_positions"] == 1 and status["total_signals"] >= 1:
             break
     assert status["open_positions"] == 1, status
     assert status["total_signals"] >= 1
+    # The order transaction commits before its successful signal record.
+    # Once visible, only one executed record must correspond to the fill.
+    signal_rows = (await auth_client.get("/api/signals")).json()["items"]
+    assert sum(item["status"] == "executed" for item in signal_rows) == 1
 
     positions = (await auth_client.get("/api/positions")).json()
     assert positions["count"] == 1

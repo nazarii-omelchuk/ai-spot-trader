@@ -19,7 +19,7 @@ def build_ohlcv(
     freq: str = "5min",
     vol_base: float = 1000.0,
 ) -> pd.DataFrame:
-    idx = pd.date_range(start, periods=len(closes), freq=freq)
+    idx = pd.date_range(start, periods=len(closes), freq=freq, tz="UTC")
     rows = []
     prev = closes[0]
     for i, c in enumerate(closes):
@@ -55,10 +55,13 @@ def downtrend_closes(n: int, base: float = 100.0) -> list[float]:
 
 
 def run(df5: pd.DataFrame, settings: BotSettings | None = None, every_n_bars: int = 2):
+    settings = settings or BotSettings()
+    settings.strategy.trend_timeframe = "30m"
+    settings.strategy.regime_timeframe = "1h"
     return run_backtest(
         "TESTUSDT",
         df5,
-        settings or BotSettings(),
+        settings,
         initial_balance=100.0,
         every_n_bars=every_n_bars,
         windows=TEST_WINDOWS,

@@ -88,6 +88,23 @@ async def test_take_profit_triggers_close(db, manager):
     assert closed.pnl > 0
 
 
+async def test_emergency_continues_after_one_position_fails_and_session_rolls_back(db):
+    first = await make_position(db)
+    first_id = first.id
+    second = await make_position(db, symbol="ETHUSDT")
+    second_id = second.id
+    class FailingOneEngine(PaperEngine):
+        async def close_position(self, db, position, market_price, reason="manual close", **kwargs):
+            if position.symbol == "TESTUSDT":
+                raise RuntimeError("first exchange order unresolved")
+            return await super().close_position(db, position, market_price, reason, **kwargs)
+    manager = TradingManager(FailingOneEngine())
+    results = await manager.close_all(db, {"TESTUSDT": 100, "ETHUSDT": 110}, "emergency stop")
+    assert [position.id for position in results] == [second_id]
+    remaining = await db.get(Position, first_id)
+    assert remaining.status == "open" and "unresolved" in remaining.execution_error
+
+
 async def test_price_tick_ignores_other_symbols(db, manager):
     position = await make_position(db)
     manager.register(position)
@@ -112,21 +129,22 @@ async def test_trailing_stop_activates_after_1r_and_ratchets(db, manager):
     # Dip below the trailed stop -> closed near 96.9: better than the hard SL at 95.
     closed = await manager.on_price_tick(db, "TESTUSDT", 96.9)
     assert closed is not None
-    assert closed.reason_close == "stop loss"
+    assert closed.reason_close == "trailing stop"
     hard_sl_pnl = (95.0 * 0.9995 * 0.999) * 10.0 - 1000.0  # ~= -51.4
     assert closed.pnl == pytest.approx((96.9 * 0.9995 * 0.999) * 10.0 - 1000.0, abs=1e-6)
     assert closed.pnl > hard_sl_pnl  # trailing locked in a smaller loss
 
 
-async def test_trailing_falls_back_to_current_stop_for_legacy_rows(db, manager):
-    """Rows without initial_risk (pre-migration) trail off the current stop."""
+async def test_legacy_original_risk_is_frozen_once_before_trailing(db, manager):
+    """Legacy rows with an unmoved stop initialize risk once, never shrink it."""
     position = await make_position(db, initial_risk=None)
     manager.register(position)
 
     await manager.on_price_tick(db, "TESTUSDT", 105.5)  # activates, stop 95.5
-    await manager.on_price_tick(db, "TESTUSDT", 107.0)  # risk 4.5 -> stop 98
+    await manager.on_price_tick(db, "TESTUSDT", 107.0)  # original risk remains 5
     assert position.trailing_active is True
-    assert position.stop_loss == pytest.approx(98.0)
+    assert position.stop_loss == pytest.approx(97.0)
+    assert position.initial_risk == pytest.approx(5.0)
 
 
 async def test_close_manual(db, manager):

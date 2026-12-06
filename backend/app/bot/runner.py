@@ -10,16 +10,18 @@ loop keeps running (no unbounded auto-spend, no silent death).
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
+import math
 import time
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exchange.filters import FilterError, SymbolInfo
 from app.market.data import MarketDataService
 from app.market.universe import is_stable_quote
-from app.models import BotState, ErrorLog, Position, SignalRecord, utcnow
+from app.models import BotState, ErrorLog, Position, SignalRecord, Setting, Trade, utcnow
 from app.portfolio.manager import (
     get_portfolio_summary,
     write_equity_snapshot,
@@ -27,7 +29,7 @@ from app.portfolio.manager import (
 from app.risk.manager import RiskManager
 from app.schemas import BotSettings
 from app.services.settings import get_bot_settings
-from app.strategy.engine import StrategyEngine
+from app.strategy.engine import StrategyEngine, timeframe_seconds
 from app.trading.live import LiveEngine, LiveOrderError
 from app.trading.manager import TradingManager
 from app.trading.paper import InsufficientFunds, PaperEngine
@@ -73,23 +75,20 @@ class BotRunner:
     def _build_engine(self, settings: BotSettings):
         """Trading engine per mode: paper simulation or real Binance orders.
 
-        LiveEngine is only constructed when the environment explicitly enables
-        it (LIVE_TRADING_ENABLED=true) AND API keys are configured; the API and
-        start() double-check this before any live order can be sent. A live
-        setting without the environment flag raises loudly - it must never
-        silently degrade to simulated fills.
+        Constructing an engine permits reconciliation/liquidation. New BUYs
+        additionally require the environment kill-switch at start and entry;
+        turning that switch off must never prevent closing a live position.
         """
         from app.config import settings as app_config
 
         if settings.mode == "live":
-            if not app_config.live_trading_enabled or not app_config.binance_configured:
+            if not app_config.binance_configured:
                 raise RuntimeError(
-                    "Bot settings request LIVE mode, but it is not enabled "
-                    "(LIVE_TRADING_ENABLED=false) or Binance API keys are missing. "
-                    "Switch back to paper or fix the environment."
+                    "Live reconciliation requires configured Binance API keys."
                 )
-            return LiveEngine(rest=self._market.rest, fee_bps=settings.fees.taker_bps)
-        return PaperEngine(fee_bps=settings.fees.taker_bps, slippage_bps=5.0)
+            return LiveEngine(rest=self._market.rest, fee_bps=settings.fees.taker_bps,
+                              slippage_bps=settings.fees.slippage_bps)
+        return PaperEngine(fee_bps=settings.fees.taker_bps, slippage_bps=settings.fees.slippage_bps)
 
     async def start(self) -> tuple[bool, str]:
         if self._emergency_event.is_set():
@@ -100,6 +99,13 @@ class BotRunner:
         async with self._session() as db:
             state = await self._get_state(db)
             settings = await get_bot_settings(db)
+            if state.emergency_stop:
+                self._emergency_event.set()
+                return False, "Emergency stop is active - clear it first"
+            other_mode = await db.scalar(select(Position.id).where(
+                Position.status == "open", Position.mode != settings.mode).limit(1))
+            if other_mode is not None:
+                return False, "Open positions from another mode require reconciliation before starting"
             # Defense in depth: the API endpoint already refuses live starts
             # without the env flag / keys; the runner refuses again.
             if settings.mode == "live":
@@ -110,6 +116,9 @@ class BotRunner:
                 if not app_config.binance_configured:
                     return False, "Live mode requires Binance API keys"
             self._apply_settings(settings)
+            await self._trading.reconcile(db)
+            if settings.mode == "live" and await self._engine.has_unresolved(db):
+                return False, "Resolve outstanding exchange orders or protection failures before starting"
             state.mode = settings.mode
             state.status = "running"
             state.started_at = utcnow()
@@ -132,9 +141,9 @@ class BotRunner:
         await self._set_status("stopping")
         if self._task is not None:
             try:
-                await asyncio.wait_for(self._task, timeout=10)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                self._task.cancel()
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=10)
+            except asyncio.TimeoutError:
+                return False, "Stop requested; waiting for in-flight execution to finish"
         self._task = None
         await self._set_status("stopped")
         logger.info("Bot stopped")
@@ -143,41 +152,79 @@ class BotRunner:
     async def emergency_stop(self) -> tuple[bool, str]:
         """Flatten all open positions and halt trading until cleared."""
         self._emergency_event.set()
-        # One session for reload + close + state: keeps ORM objects attached
-        # and covers the case where the bot was stopped or the process restarted.
+        self._stop_event.set()
+        # Durable BEFORE awaiting any exchange/reconciliation work. A timeout,
+        # request cancellation or process restart must not re-enable entries.
         async with self._session() as db:
-            await self._trading.reload_from_db(db)
-            prices = {
-                s: await self._safe_price(s) for s in self._trading.open_symbols()
-            }
-            closed = await self._trading.close_all(db, prices, "EMERGENCY STOP")
             state = await self._get_state(db)
-            state.status = "emergency_stopped"
             state.emergency_stop = True
-            state.last_error = "Emergency stop triggered by user"
+            state.status = "emergency_stopped"
+            state.last_error = "Emergency stop requested; execution reconciliation pending"
             state.last_error_at = utcnow()
             await db.commit()
-        if self.is_running:
-            self._stop_event.set()
-            if self._task is not None:
-                try:
-                    await asyncio.wait_for(self._task, timeout=5)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    self._task.cancel()
+        if self._task is not None:
+            # Do not cancel an in-flight exchange order: await its reconciliation
+            # and then flatten the persisted, current-mode portfolio.
+            try:
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=60)
+            except asyncio.TimeoutError:
+                return False, "Emergency requested; waiting for in-flight execution to finish"
             self._task = None
+        # One session for reload + close + state: keeps ORM objects attached
+        # and covers the case where the bot was stopped or the process restarted.
+        reconciliation_error = None
+        try:
+            async with self._session() as db:
+                self._apply_settings(await get_bot_settings(db))
+                try:
+                    await self._trading.reconcile(db)
+                except Exception as exc:
+                    # One unknown order must not prevent independent positions
+                    # from closing. Each engine close settles its own intents
+                    # and native protection before submitting a market SELL.
+                    reconciliation_error = str(exc)
+                    logger.exception("Emergency reconciliation incomplete; attempting independent closures")
+                    await db.rollback()
+                await self._trading.reload_from_db(db)
+                prices = {
+                    s: await self._safe_price(s) for s in self._trading.open_symbols()
+                }
+                closed = await self._trading.close_all(db, prices, "EMERGENCY STOP")
+                state = await self._get_state(db)
+                state.status = "emergency_stopped"
+                state.emergency_stop = True
+                state.last_error = (f"Emergency reconciliation incomplete: {reconciliation_error}"
+                                    if reconciliation_error else "Emergency stop triggered by user")
+                state.last_error_at = utcnow()
+                await db.commit()
+        except Exception as exc:
+            logger.exception("Emergency remains active: reconciliation or liquidation failed")
+            return False, f"Emergency remains active; reconciliation/closure required: {exc}"
         logger.warning("EMERGENCY STOP: closed %s position(s)", len(closed))
+        remaining = len(self._trading.positions)
+        if reconciliation_error:
+            return False, (f"Emergency remains active: closed {len(closed)} position(s); "
+                           f"{remaining} remain; reconciliation required: {reconciliation_error}")
+        if remaining:
+            return False, f"Emergency active: closed {len(closed)} position(s); {remaining} still require reconciliation/closure"
         return True, f"Emergency stop: closed {len(closed)} position(s)"
 
     async def clear_emergency(self) -> tuple[bool, str]:
         if not self._emergency_event.is_set() and not await self._db_emergency_flag():
             return False, "Emergency stop is not active"
-        self._emergency_event.clear()
         async with self._session() as db:
+            self._apply_settings(await get_bot_settings(db))
+            await self._trading.reconcile(db)
+            if await db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
+                return False, "Emergency positions remain open; reconcile and close them before clearing"
+            if self._settings.mode == "live" and await self._engine.has_unresolved(db):
+                return False, "Unresolved exchange orders prevent clearing emergency"
             state = await self._get_state(db)
             state.emergency_stop = False
             state.status = "stopped"
             state.last_error = None
             await db.commit()
+        self._emergency_event.clear()
         logger.info("Emergency stop cleared")
         return True, "Emergency stop cleared"
 
@@ -187,7 +234,12 @@ class BotRunner:
             return bool(state.emergency_stop)
 
     async def apply_settings(self, settings: BotSettings) -> None:
-        self._apply_settings(settings)
+        # Running cycles own an immutable settings snapshot. A settings API
+        # request must not swap fees/risk/engine halfway through an awaited BUY.
+        if self.is_running:
+            return
+        async with self._trading.execution_lock:
+            self._apply_settings(settings)
 
     # ------------------------------------------------------------------ #
     # Main loop
@@ -212,6 +264,8 @@ class BotRunner:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=sleep_for)
             except asyncio.TimeoutError:
                 pass
+        if not self._emergency_event.is_set():
+            await self._set_status("stopped")
 
     async def _cycle(self) -> None:
         async with self._session() as db:
@@ -221,7 +275,7 @@ class BotRunner:
             # Refresh the in-memory open positions so every mutation in this
             # cycle (SL/TP/trailing) happens on objects attached to THIS
             # session and is persisted by the commit below.
-            await self._trading.reload_from_db(db)
+            await self._trading.reconcile(db)
 
             # 1) Update open positions (SL/TP/trailing) with fresh prices.
             for symbol in list(self._trading.open_symbols()):
@@ -252,54 +306,121 @@ class BotRunner:
         if not self._watchlist:
             return
         window = self._next_watch_window()
-        summary = await self._summary(db, settings)
-        state_row = state
-
         for symbol in window:
+            if self._stop_event.is_set() or self._emergency_event.is_set() or state.emergency_stop:
+                break
             if symbol in self._trading.open_symbols():
                 continue
             signal = await self._strategy.analyze_symbol(symbol)
             if signal is None:
                 continue
+            guard = await self._signal_guard(db, settings.mode, symbol)
+            candle = signal.candle_closed_at.isoformat() if signal.candle_closed_at else None
+            if candle and guard.value.get("last_candle") == candle:
+                continue
             accepted = False
             if signal.direction == "LONG" and signal.score >= settings.strategy.min_signal_score:
-                # The strategy engine applies the score gate too; the runner
-                # re-checks so no path can execute below-threshold signals.
-                info = self._market.symbol_infos.get(symbol)
-                decision = self._risk.check_entry(
-                    balance_usdt=summary.usdt_balance,
-                    open_positions=summary.open_positions,
-                    open_symbols=self._trading.open_symbols(),
-                    equity_peak=0.0,  # refined by _drawdown_gate below
-                    equity_now=summary.total_value,
-                    realized_pnl_today=summary.realized_pnl_today,
-                    symbol=symbol,
-                    entry_price=signal.entry_price,
-                    stop_loss=signal.stop_loss or 0.0,
-                    take_profit=signal.take_profit or 0.0,
-                    symbol_info=info,
-                    emergency_stop=self._emergency_event.is_set() or bool(state.emergency_stop),
-                    bot_running=True,
-                )
-                # Real equity peak for the drawdown gate.
-                if decision.allowed:
-                    decision = await self._drawdown_gate(db, settings, summary, decision)
-                if decision.allowed:
-                    accepted = await self._open_position(db, settings, signal, decision, info)
-                elif decision.reason:
-                    signal.reasons.append(f"risk: {decision.reason}")
-            if signal.score >= _MIN_SCORE_TO_RECORD or accepted:
+                accepted = await self._open_position(db, settings, signal)
+            if not accepted and (signal.score >= _MIN_SCORE_TO_RECORD or signal.reasons):
                 await self._record_signal(db, settings, signal, accepted)
+            if candle:
+                guard.value = {**guard.value, "last_candle": candle,
+                               **({"entered_at": utcnow().isoformat()} if accepted else {})}
+                await db.flush()
 
-    async def _open_position(self, db: AsyncSession, settings: BotSettings, signal, decision, info) -> bool:
-        try:
-            price = await self._safe_price(signal.symbol)
-        except Exception:  # noqa: BLE001
-            price = None
-        if price is None:
+    async def _signal_guard(self, db, mode: str, symbol: str) -> Setting:
+        key = f"signal_guard:{mode}:{symbol}"
+        row = await db.scalar(select(Setting).where(Setting.key == key))
+        if row is None:
+            row = Setting(key=key, value={})
+            db.add(row)
+            await db.flush()
+        return row
+
+    async def _open_position(self, db: AsyncSession, settings: BotSettings, signal,
+                             decision=None, info=None) -> bool:
+        async with self._trading.execution_lock:
+            return await self._open_position_locked(db, settings, signal)
+
+    async def _open_position_locked(self, db, settings, signal) -> bool:
+        def reject(reason: str) -> bool:
+            signal.phase = "blocked"
+            signal.reasons.append(reason)
             return False
+
+        now = dt.datetime.now(dt.timezone.utc)
+        if signal.expires_at and now >= signal.expires_at:
+            return reject("signal expired before execution")
+        if self._stop_event.is_set() or self._emergency_event.is_set():
+            return reject("bot stopping or emergency active")
+        state = await self._get_state(db)
+        if state.emergency_stop:
+            return reject("persisted emergency stop is active")
+        if settings.mode == "live":
+            from app.config import settings as app_config
+            if not app_config.live_trading_enabled or not app_config.binance_configured:
+                return reject("new live entries are disabled by the environment")
+        last_closed = await db.scalar(select(Position.closed_at).where(
+            Position.symbol == signal.symbol, Position.mode == settings.mode,
+            Position.closed_at.is_not(None)).order_by(Position.closed_at.desc()).limit(1))
+        if last_closed:
+            cooldown = timeframe_seconds(settings.strategy.entry_timeframe) * settings.strategy.reentry_cooldown_bars
+            if now.replace(tzinfo=None) < last_closed.replace(tzinfo=None) + dt.timedelta(seconds=cooldown):
+                return reject("re-entry cooldown after the last closed position")
+        if settings.mode == "live" and await self._engine.has_unresolved(db):
+            return reject("unresolved exchange execution or protection blocks new entries")
+        # Refetch wallet/equity immediately before EVERY entry, including later
+        # candidates in the same cycle; manager lock serializes manual exits.
+        await self._trading.reload_from_db(db)
         try:
-            signal_id = await self._persist_signal(db, settings, signal, accepted=True)
+            summary = await self._summary(db, settings, require_prices=True)
+        except Exception as exc:
+            return reject(f"portfolio valuation unavailable: {exc}")
+        try:
+            await self._market.ensure_symbol_infos([signal.symbol])
+        except Exception as exc:
+            return reject(f"exchange filters unavailable: {exc.__class__.__name__}")
+        info = self._market.symbol_infos.get(signal.symbol)
+        if info is None:
+            return reject("exchange filters unavailable for symbol")
+        try:
+            quote_requested = time.monotonic()
+            book = await self._market.rest.book_ticker(signal.symbol)
+            if time.monotonic() - quote_requested > 2.0:
+                return reject("current quote request exceeded the 2-second freshness limit")
+            bid, ask = float(book["bid"]), float(book["ask"])
+            if not all(math.isfinite(v) and v > 0 for v in (bid, ask)) or bid > ask:
+                return reject("invalid current bid/ask")
+            spread = (ask - bid) / ((ask + bid) / 2) * 10000
+            if spread > settings.strategy.max_spread_bps:
+                return reject(f"spread {spread:.1f} bps exceeds configured limit")
+            price = ask
+        except Exception as exc:
+            return reject(f"current bid/ask unavailable: {exc.__class__.__name__}")
+        if signal.atr > 0 and price > signal.entry_price + settings.strategy.max_entry_chase_atr * signal.atr:
+            return reject("entry price has moved beyond the maximum ATR chase distance")
+        dip_low = signal.strategy_state.get("dip_low")
+        if dip_low is not None and price <= float(dip_low):
+            return reject("current price invalidated the fixed pullback low")
+        decision = self._risk.check_entry(balance_usdt=summary.usdt_balance,
+            open_positions=summary.open_positions, open_symbols=self._trading.open_symbols(),
+            equity_peak=0.0, equity_now=summary.total_value,
+            realized_pnl_today=summary.realized_pnl_today, symbol=signal.symbol,
+            entry_price=price, stop_loss=signal.stop_loss or 0.0,
+            take_profit=signal.take_profit or 0.0, symbol_info=info,
+            emergency_stop=self._emergency_event.is_set(), bot_running=not self._stop_event.is_set())
+        if decision.allowed:
+            decision = await self._drawdown_gate(db, settings, summary, decision)
+        if not decision.allowed:
+            return reject(f"risk: {decision.reason}")
+        signal.net_rr = decision.expected_rr
+        if signal.expires_at and dt.datetime.now(dt.timezone.utc) >= signal.expires_at:
+            return reject("signal expired during pre-trade checks")
+        if self._stop_event.is_set() or self._emergency_event.is_set():
+            return reject("bot stopping or emergency active before execution")
+        if time.monotonic() - quote_requested > 2.0:
+            return reject("current quote expired during pre-trade checks")
+        try:
             position = await self._engine.open_long(
                 db,
                 symbol=signal.symbol,
@@ -308,20 +429,27 @@ class BotRunner:
                 stop_loss=decision.stop_loss or signal.stop_loss,
                 take_profit=decision.take_profit or signal.take_profit,
                 symbol_info=info,
-                signal_id=signal_id,
                 reason=f"signal {signal.score:.0f}: {signal.reason_text[:180]}",
                 mode=settings.mode,
+                strategy_state=signal.strategy_state,
+                min_net_rr=settings.risk.min_risk_reward,
+                max_risk_amount=summary.total_value * settings.risk.risk_per_trade_pct / 100.0,
             )
         except InsufficientFunds as exc:
             logger.warning("Open %s rejected: %s", signal.symbol, exc)
-            return False
+            return reject(f"execution: {exc}")
         except (ValueError, FilterError, LiveOrderError) as exc:
             logger.warning("Open %s rejected: %s", signal.symbol, exc)
-            return False
+            return reject(f"execution: {exc}")
         except Exception:  # noqa: BLE001
             logger.exception("Open %s failed", signal.symbol)
-            return False
+            return reject("execution failed; inspect system errors before retrying")
         self._trading.register(position)
+        signal.phase = "executed"
+        signal_id = await self._persist_signal(db, settings, signal, accepted=True)
+        await db.execute(update(Trade).where(Trade.position_id == position.id,
+            Trade.side == "BUY", Trade.signal_id.is_(None)).values(signal_id=signal_id))
+        await db.flush()
         logger.info(
             "OPEN %s quote=%.2f @%.8g SL=%.8g TP=%.8g",
             signal.symbol, decision.position_quote, position.entry_price,
@@ -350,6 +478,10 @@ class BotRunner:
         return decision
 
     async def _refresh_watchlist(self, db: AsyncSession, settings: BotSettings) -> None:
+        if settings.scanner.quote_asset != "USDT":
+            self._watchlist = []
+            logger.error("Only USDT quote accounting is supported; scanner is disabled")
+            return
         try:
             tickers = await self._market.rest.ticker_24h()
         except Exception as exc:  # noqa: BLE001
@@ -358,7 +490,7 @@ class BotRunner:
         usdt = [
             t
             for t in tickers
-            if t.symbol.endswith("USDT")
+            if t.symbol.endswith(settings.scanner.quote_asset)
             and not is_stable_quote(t.symbol)
             and t.quote_volume >= settings.scanner.min_quote_volume_24h
         ]
@@ -366,7 +498,7 @@ class BotRunner:
         self._watchlist = [t.symbol for t in usdt[: settings.scanner.max_watchlist]]
         self._watch_cursor = 0
         # Ensure we have filters for the symbols we may trade.
-        top = self._watchlist[:SYMBOLS_PER_CYCLE]
+        top = self._watchlist
         try:
             await self._market.ensure_symbol_infos(top)
         except Exception as exc:  # noqa: BLE001
@@ -392,10 +524,13 @@ class BotRunner:
                 prices[symbol] = price
         return prices
 
-    async def _summary(self, db, settings: BotSettings):
+    async def _summary(self, db, settings: BotSettings, *, require_prices: bool = False):
         """Portfolio summary for the current mode; live mode values the real
         Binance USDT free balance (never the simulated paper wallet)."""
         prices = await self._price_map()
+        missing = self._trading.open_symbols() - prices.keys()
+        if require_prices and missing:
+            raise RuntimeError("Fresh prices missing for " + ", ".join(sorted(missing)))
         usdt: float | None = None
         if settings.mode == "live":
             usdt = await self._live_usdt_balance()
@@ -404,16 +539,18 @@ class BotRunner:
         )
 
     async def _live_usdt_balance(self) -> float:
-        """Real USDT free balance; 0.0 on failure (sizing then refuses new
-        entries instead of guessing) with the reason logged."""
+        """Require a real balance; an outage must not become zero-valued equity."""
         try:
             balances = await self._market.rest.account_balances()
-        except Exception as exc:  # noqa: BLE001 - degraded valuation, honest
+        except Exception as exc:
             logger.warning("Live balance fetch failed: %s", exc)
-            await self._record_error(f"Live balance fetch failed: {exc.__class__.__name__}: {exc}")
-            return 0.0
+            # The caller may own a write transaction (e.g. signal guard). Never
+            # open another writer to log here: SQLite would wait on ourselves.
+            raise RuntimeError("Live balance unavailable; valuation and entries blocked") from exc
         for balance in balances:
             if balance.asset.upper() == "USDT":
+                if not math.isfinite(balance.free) or balance.free < 0:
+                    raise RuntimeError("Invalid live USDT balance")
                 return balance.free
         return 0.0
 
@@ -486,7 +623,14 @@ class BotRunner:
             score=signal.score,
             timeframe=signal.timeframe,
             mode=settings.mode,
-            indicators=signal.components,
+            indicators={**signal.components, "strategy": settings.strategy.name,
+                "phase": signal.phase,
+                "strength": "strong" if signal.score >= settings.strategy.strong_signal_score else (
+                    "standard" if signal.score >= settings.strategy.min_signal_score else "weak"),
+                "candle_time": signal.candle_closed_at.isoformat() if signal.candle_closed_at else None,
+                "dip_atr": signal.dip_atr, "entry_price": signal.entry_price,
+                "stop_loss": signal.stop_loss, "take_profit": signal.take_profit,
+                "net_rr": signal.net_rr},
             reason=signal.reason_text[:500],
             status="executed" if accepted else ("generated" if signal.direction == "LONG" else "rejected"),
         )

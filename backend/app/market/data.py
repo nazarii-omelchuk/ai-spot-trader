@@ -10,11 +10,59 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import numpy as np
+import pandas as pd
 
 from app.exchange.client import BinanceRestClient, BinanceUnavailable, klines_to_dataframe
 from app.exchange.filters import SymbolInfo
 
 logger = logging.getLogger(__name__)
+
+
+def validate_candles(frame: pd.DataFrame, interval: str, *, as_of=None) -> pd.DataFrame:
+    """Return a continuous UTC frame containing only fully closed candles.
+
+    Reject conflicting/duplicate, misaligned, missing or impossible observations
+    instead of silently manufacturing OHLC paths. The caller supplies ``as_of``
+    for deterministic historical replay; live callers use the current UTC time.
+    """
+    required = ["open", "high", "low", "close", "volume"]
+    if frame.empty:
+        return frame.copy()
+    if any(column not in frame for column in required):
+        raise ValueError("Candle frame must contain OHLCV columns")
+    out = frame.copy()
+    out.index = pd.to_datetime(out.index, utc=True).as_unit("ns")
+    if out.index.hasnans or out.index.has_duplicates:
+        raise ValueError("Candle times must be valid and unique")
+    out = out.sort_index()
+    step = pd.Timedelta(seconds=_interval_seconds(interval))
+    if any(out.index.asi8 % step.value):
+        raise ValueError(f"Candle times are not aligned to {interval}")
+    now = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
+    expected_end = out.index + step
+    if "close_time" in out:
+        actual_end = pd.to_datetime(out["close_time"], utc=True)
+        if actual_end.isna().any() or not (
+            (actual_end >= expected_end - pd.Timedelta(milliseconds=1))
+            & (actual_end <= expected_end)
+        ).all():
+            raise ValueError("Candle close_time does not match its interval")
+    out = out.loc[expected_end <= now].copy()
+    if out.empty:
+        return out
+    values = out[required].to_numpy(dtype=float)
+    if not np.isfinite(values).all() or (out[["open", "high", "low", "close"]] <= 0).any().any() or (out["volume"] < 0).any():
+        raise ValueError("Candle prices/volumes must be finite and valid")
+    if ((out["high"] < out[["open", "close", "low"]].max(axis=1)) | (out["low"] > out[["open", "close", "high"]].min(axis=1))).any():
+        raise ValueError("Invalid candle OHLC range")
+    if len(out) > 1 and not (out.index.to_series().diff().iloc[1:] == step).all():
+        raise ValueError(f"Missing {interval} candles; replay cannot cross a data gap")
+    out["close_time"] = out.index + step - pd.Timedelta(milliseconds=1)
+    out.attrs["interval"] = interval
+    out.attrs["closed_through"] = (out.index[-1] + step).isoformat()
+    return out
 
 
 class CandleCache:
@@ -25,23 +73,44 @@ class CandleCache:
         self._max_bars = max_bars
         self._frames: dict[tuple[str, str], Any] = {}
         self._fetched_at: dict[tuple[str, str], float] = {}
+        self._fetched_wall: dict[tuple[str, str], float] = {}
 
     async def get(self, symbol: str, interval: str, limit: int = 300) -> Any:
-        """Return a pandas DataFrame; refresh when older than half the interval."""
-        import pandas as pd
-
+        """Cache closed bars, refreshing at candle boundaries even within TTL."""
         key = (symbol, interval)
-        ttl = _interval_seconds(interval) * 0.5
+        if limit < 1 or limit > 5000:
+            raise ValueError("Candle cache supports 1..5000 closed bars")
+        target = max(limit, self._max_bars)
+        interval_seconds = _interval_seconds(interval)
+        ttl = min(interval_seconds * 0.5, 60.0)
         now = time.monotonic()
+        wall_now = pd.Timestamp.now(tz="UTC")
         fetched = self._fetched_at.get(key, 0.0)
         cached = self._frames.get(key)
-        if cached is not None and now - fetched < ttl and len(cached) >= min(limit, self._max_bars):
+        boundary_unchanged = cached is not None and bool(len(cached)) and (
+            int(wall_now.timestamp()) // interval_seconds
+            == int(self._fetched_wall.get(key, 0)) // interval_seconds
+        )
+        if boundary_unchanged and now - fetched < ttl and len(cached) >= limit:
             return cached.tail(limit)
 
-        klines = await self._client.klines(symbol, interval, limit=self._max_bars)
-        frame = klines_to_dataframe(klines)
+        klines = []
+        end_ms = None
+        while len(klines) < target + 1:
+            batch_limit = min(target + 1 - len(klines), 1000)
+            batch = await self._client.klines(symbol, interval, limit=batch_limit, end_time=end_ms)
+            if not batch:
+                break
+            if end_ms is not None and batch[-1].open_time > end_ms:
+                raise ValueError("History pagination did not move backwards")
+            klines = batch + klines
+            end_ms = batch[0].open_time - 1
+            if len(batch) < batch_limit:
+                break
+        frame = validate_candles(klines_to_dataframe(klines), interval, as_of=wall_now).tail(target)
         self._frames[key] = frame
         self._fetched_at[key] = now
+        self._fetched_wall[key] = wall_now.timestamp()
         return frame.tail(limit)
 
 
@@ -87,6 +156,7 @@ class KlineStream:
         self._tld = tld
         self.status = StreamStatus()
         self.prices: dict[str, float] = {}
+        self.price_received_at: dict[str, float] = {}
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
 
@@ -146,7 +216,10 @@ class KlineStream:
         symbol = kline.get("s")
         close = kline.get("c")
         if symbol and close is not None:
-            self.prices[symbol] = float(close)
+            price = float(close)
+            if np.isfinite(price) and price > 0:
+                self.prices[symbol] = price
+                self.price_received_at[symbol] = time.time()
 
 
 @dataclass
@@ -179,7 +252,7 @@ class MarketDataService:
     async def last_price(self, symbol: str) -> float:
         """Prefer WS price when fresh (< 3 intervals), else REST."""
         if self.stream is not None and symbol in self.stream.prices:
-            age = time.time() - (self.stream.status.last_message_at or 0)
+            age = time.time() - self.stream.price_received_at.get(symbol, 0.0)
             if age < 120:
                 return self.stream.prices[symbol]
         return await self.rest.price(symbol)

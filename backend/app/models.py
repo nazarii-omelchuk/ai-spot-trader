@@ -84,6 +84,15 @@ class Position(Base):
     stop_loss: Mapped[float | None] = mapped_column(Float, nullable=True)
     take_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
     initial_risk: Mapped[float | None] = mapped_column(Float, nullable=True)  # entry - SL, frozen for trailing
+    initial_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    remaining_cost_basis: Mapped[float | None] = mapped_column(Float, nullable=True)
+    realized_pnl: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    strategy_state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+    protection_status: Mapped[str] = mapped_column(String(24), default="none", server_default="none")
+    protection_client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    protection_order_list_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    protection_orders: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
+    execution_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     trailing_active: Mapped[bool] = mapped_column(Boolean, default=False)
     reason_open: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason_close: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -113,9 +122,32 @@ class Trade(Base):
     mode: Mapped[str] = mapped_column(String(16), default="paper")
     status: Mapped[str] = mapped_column(String(16), default="FILLED")  # FILLED/PARTIALLY_FILLED/REJECTED/FAILED
     exchange_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    fee_quote: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fee_breakdown: Mapped[dict[str, float]] = mapped_column(JSON, default=dict, server_default="{}")
+    realized_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    realized_events: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     executed_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class OrderIntent(Base):
+    """Durable write-ahead journal. Unknown requests are queried, never resent."""
+
+    __tablename__ = "order_intents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_order_id: Mapped[str] = mapped_column(String(64), unique=True)
+    active_key: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
+    position_id: Mapped[int | None] = mapped_column(ForeignKey("positions.id"), nullable=True)
+    symbol: Mapped[str] = mapped_column(String(20))
+    side: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    request: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    response: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class SignalRecord(Base):

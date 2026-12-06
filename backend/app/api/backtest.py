@@ -18,9 +18,8 @@ router = APIRouter(prefix="/api/backtest", tags=["backtest"])
 class BacktestRunRequest(BaseModel):
     symbol: str = Field("BTCUSDT", min_length=5, max_length=20, pattern=r"^[A-Z0-9]+USDT$")
     days: int = Field(30, ge=1, le=90)
-    # 10 ≈ how often the live bot revisits one symbol (20 pairs / 30s cycle).
-    # 1 = maximum fidelity (slow for long periods), up to 60 for quick scans.
-    every_n_bars: int = Field(10, ge=1, le=60)
+    # Evaluate each closed base candle by default. Larger values skip signals.
+    every_n_bars: int = Field(1, ge=1, le=60)
     initial_balance: float = Field(100.0, gt=0, le=1_000_000)
     name: str = Field("", max_length=128)
 

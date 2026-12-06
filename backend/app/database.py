@@ -82,7 +82,17 @@ async def init_db() -> None:
 # Lightweight column migrations for existing SQLite databases (create_all does
 # not touch tables that already exist). Map: table -> {column: SQL type}.
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
-    "positions": {"initial_risk": "FLOAT"},
+    "positions": {
+        "initial_risk": "FLOAT", "initial_quantity": "FLOAT", "remaining_cost_basis": "FLOAT",
+        "realized_pnl": "FLOAT NOT NULL DEFAULT 0", "strategy_state": "JSON NOT NULL DEFAULT '{}'",
+        "protection_status": "VARCHAR(24) NOT NULL DEFAULT 'none'", "protection_client_id": "VARCHAR(64)",
+        "protection_order_list_id": "VARCHAR(64)", "protection_orders": "JSON NOT NULL DEFAULT '[]'",
+        "execution_error": "TEXT",
+    },
+    "trades": {
+        "client_order_id": "VARCHAR(64)", "fee_quote": "FLOAT", "fee_breakdown": "JSON NOT NULL DEFAULT '{}'",
+        "realized_pnl": "FLOAT", "realized_events": "JSON NOT NULL DEFAULT '[]'",
+    },
 }
 
 
@@ -97,6 +107,12 @@ async def _ensure_sqlite_columns(conn) -> None:
                 await conn.exec_driver_sql(
                     f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"
                 )
+    await conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_trade_client_id ON trades(client_order_id)")
+    await conn.exec_driver_sql("UPDATE positions SET initial_quantity=quantity WHERE initial_quantity IS NULL")
+    await conn.exec_driver_sql("UPDATE positions SET remaining_cost_basis=CASE WHEN status='closed' THEN 0 ELSE quote_spent END WHERE remaining_cost_basis IS NULL")
+    await conn.exec_driver_sql("UPDATE positions SET realized_pnl=COALESCE(pnl,0) WHERE status='closed'")
+    # Never invent an original stop after a legacy trailing stop has moved.
+    await conn.exec_driver_sql("UPDATE positions SET initial_risk=entry_price-stop_loss WHERE initial_risk IS NULL AND trailing_active=0 AND stop_loss<entry_price")
 
 
 async def dispose_db() -> None:

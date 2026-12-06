@@ -7,7 +7,8 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DBSession
 from app.bot.runner import try_get_runner
 from app.config import settings
-from app.models import ErrorLog, Position, SignalRecord, Trade
+from app.models import ErrorLog, OrderIntent, Position, SignalRecord, Trade
+from app.trading.accounting import execution_lock
 from app.schemas import BotStateResponse, ModeSwitchRequest, ModeSwitchResponse
 from app.services.settings import get_bot_settings, get_bot_state
 
@@ -54,6 +55,11 @@ async def bot_status(db: DBSession, _user: CurrentUser):
 
 @router.post("/start")
 async def start_bot(db: DBSession, _user: CurrentUser):
+    async with execution_lock("bot-control"):
+        return await _start_bot(db)
+
+
+async def _start_bot(db):
     state = await get_bot_state(db)
     if state.mode == "live" and not settings.live_trading_enabled:
         raise HTTPException(
@@ -73,6 +79,14 @@ async def start_bot(db: DBSession, _user: CurrentUser):
 
 @router.post("/mode", response_model=ModeSwitchResponse)
 async def switch_mode(body: ModeSwitchRequest, db: DBSession, _user: CurrentUser):
+    async with execution_lock("bot-control"):
+        runner = try_get_runner()
+        lock = runner.trading_manager.execution_lock if runner is not None else execution_lock("mode-switch")
+        async with lock:
+            return await _switch_mode(body, db)
+
+
+async def _switch_mode(body, db):
     """Switch trading mode. Switching TO live requires the PHASE 7 double
     confirmation: two separate calls, both carrying the exact confirm phrase,
     the second within 60 seconds of the first. Additional hard gates:
@@ -90,6 +104,15 @@ async def switch_mode(body: ModeSwitchRequest, db: DBSession, _user: CurrentUser
             mode=current.mode, status="unchanged",
             message=f"Already in {current.mode} mode",
         )
+
+    runner = try_get_runner()
+    if (runner is not None and runner.is_running) or state.status in {"starting", "running", "stopping"}:
+        raise HTTPException(status_code=409, detail="Stop the bot before switching trading mode.")
+    open_count = len((await db.scalars(select(Position).where(Position.status == "open"))).all())
+    if open_count:
+        raise HTTPException(status_code=409, detail=f"Close all open positions first ({open_count} open, including residual dust).")
+    if await db.scalar(select(OrderIntent.id).where(OrderIntent.active_key.is_not(None)).limit(1)):
+        raise HTTPException(status_code=409, detail="Reconcile unresolved exchange orders before changing trading mode.")
 
     if body.mode == "paper":
         await save_bot_settings(db, current.model_copy(update={"mode": "paper"}))
@@ -114,19 +137,6 @@ async def switch_mode(body: ModeSwitchRequest, db: DBSession, _user: CurrentUser
         raise HTTPException(
             status_code=400,
             detail="Live mode requires Binance API keys with spot trading permission.",
-        )
-    runner = try_get_runner()
-    if runner is not None and runner.is_running:
-        raise HTTPException(
-            status_code=409, detail="Stop the bot before switching to live mode."
-        )
-    open_count = len(
-        (await db.scalars(select(Position).where(Position.status == "open"))).all()
-    )
-    if open_count:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Close all open positions first ({open_count} open).",
         )
     if body.confirm.strip() != confirm_svc.CONFIRM_PHRASE:
         raise HTTPException(
@@ -165,7 +175,8 @@ async def switch_mode(body: ModeSwitchRequest, db: DBSession, _user: CurrentUser
 
 @router.post("/stop")
 async def stop_bot(_db: DBSession, _user: CurrentUser):
-    ok, message = await _runner_or_404().stop()
+    async with execution_lock("bot-control"):
+        ok, message = await _runner_or_404().stop()
     if not ok:
         raise HTTPException(status_code=409, detail=message)
     return {"status": "ok", "message": message}
@@ -173,13 +184,15 @@ async def stop_bot(_db: DBSession, _user: CurrentUser):
 
 @router.post("/emergency")
 async def emergency_stop(_db: DBSession, _user: CurrentUser):
-    ok, message = await _runner_or_404().emergency_stop()
+    async with execution_lock("bot-control"):
+        ok, message = await _runner_or_404().emergency_stop()
     return {"status": "ok" if ok else "error", "message": message}
 
 
 @router.post("/emergency-clear")
 async def emergency_clear(_db: DBSession, _user: CurrentUser):
-    ok, message = await _runner_or_404().clear_emergency()
+    async with execution_lock("bot-control"):
+        ok, message = await _runner_or_404().clear_emergency()
     if not ok:
         raise HTTPException(status_code=409, detail=message)
     return {"status": "ok", "message": message}

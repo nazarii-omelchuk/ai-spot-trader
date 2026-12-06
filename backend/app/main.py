@@ -98,6 +98,18 @@ async def _init_bot_runner() -> None:
         return
     from app.bot.runner import BotRunner, set_runner
 
+    # A persisted "running" state describes the previous process, not this
+    # idle runner. Preserve the emergency latch and require an explicit start.
+    from app.models import utcnow
+    from app.services.settings import get_bot_settings, get_bot_state
+
+    async with SessionLocal() as db:
+        configured = await get_bot_settings(db)
+        state = await get_bot_state(db)
+        state.mode = configured.mode
+        state.status = "emergency_stopped" if state.emergency_stop else "stopped"
+        state.stopped_at = utcnow()
+        await db.commit()
     set_runner(BotRunner(md))
     logger.info("Bot runner initialized")
 

@@ -1,13 +1,23 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import * as api from '../api'
-import { tokenStore } from '../api/client'
+import { ApiError, tokenStore } from '../api/client'
 import type { UserMe } from '../types'
 
-type Phase = 'loading' | 'setup' | 'login' | 'authed'
+type Phase = 'loading' | 'setup' | 'login' | 'authed' | 'error'
 
 interface AuthContextValue {
   phase: Phase
   username: string | null
+  authError: string | null
+  retryAuthStatus: () => void
   login: (username: string, password: string) => Promise<void>
   setup: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -18,6 +28,13 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('loading')
   const [username, setUsername] = useState<string | null>(null)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [statusAttempt, setStatusAttempt] = useState(0)
+  const retryAuthStatus = useCallback(() => {
+    setAuthError(null)
+    setPhase('loading')
+    setStatusAttempt((attempt) => attempt + 1)
+  }, [])
 
   const loadMe = useCallback(async () => {
     const me: UserMe = await api.fetchMe()
@@ -37,15 +54,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (status.authenticated && tokenStore.get()) {
           try {
-            await loadMe()
+            const me = await api.fetchMe()
+            if (cancelled) return
+            setUsername(me.username)
+            setPhase('authed')
             return
-          } catch {
-            /* fall through to login */
+          } catch (err) {
+            if (!(err instanceof ApiError) || err.status !== 401) throw err
           }
         }
-        setPhase('login')
-      } catch {
         if (!cancelled) setPhase('login')
+      } catch (err) {
+        if (!cancelled) {
+          setAuthError(err instanceof Error ? err.message : 'Помилка з’єднання із сервером')
+          setPhase('error')
+        }
       }
     })()
 
@@ -58,7 +81,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true
       window.removeEventListener('ast:unauthorized', onUnauthorized)
     }
-  }, [loadMe])
+  }, [statusAttempt])
 
   const login = useCallback(
     async (user: string, pass: string) => {
@@ -90,8 +113,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ phase, username, login, setup, logout }),
-    [phase, username, login, setup, logout],
+    () => ({ phase, username, authError, retryAuthStatus, login, setup, logout }),
+    [phase, username, authError, retryAuthStatus, login, setup, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

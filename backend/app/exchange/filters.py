@@ -20,6 +20,8 @@ class SymbolInfo:
     min_qty: float
     max_qty: float
     min_notional: float
+    oco_allowed: bool = False
+    order_types: tuple[str, ...] = ()
 
     @property
     def tradable(self) -> bool:
@@ -52,6 +54,8 @@ def parse_symbol_info(raw: dict) -> SymbolInfo:
             _extract_float(filters, "NOTIONAL", "minNotional", 0.0),
             _extract_float(filters, "MIN_NOTIONAL", "minNotional", 0.0),
         ),
+        oco_allowed=bool(raw.get("ocoAllowed", False)),
+        order_types=tuple(raw.get("orderTypes", [])),
     )
 
 

@@ -14,6 +14,7 @@ from app.exchange.client import (
     BinanceAPIError,
     BinanceRestClient,
     BinanceUnavailable,
+    ExecutionUnknown,
     RateLimitExceeded,
     klines_to_dataframe,
 )
@@ -80,7 +81,8 @@ def test_klines_parsing_and_dataframe():
             assert klines[1].close == 118.0
             assert klines[0].trades == 120
             frame = klines_to_dataframe(klines)
-            assert list(frame.columns) == ["open", "high", "low", "close", "volume", "quote_volume", "trades"]
+            assert list(frame.columns) == ["open", "high", "low", "close", "volume", "quote_volume", "trades", "close_time"]
+            assert frame.iloc[0]["close_time"].timestamp() == pytest.approx(1710002999.999)
             assert len(frame) == 2
             assert float(frame.iloc[1]["close"]) == 118.0
 
@@ -178,6 +180,50 @@ def test_network_error_raises_unavailable():
     import asyncio
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["timeout", "503", "429", "-1006", "-1007"])
+async def test_mutation_is_never_blindly_retried(failure):
+    calls = []
+    def handler(request):
+        calls.append(request)
+        assert request.url.params["newClientOrderId"] == "durable-test-order"
+        if failure == "timeout":
+            raise httpx.ReadTimeout("lost response", request=request)
+        if failure in {"503", "429"}:
+            return httpx.Response(int(failure), text="unavailable")
+        return httpx.Response(400, json={"code": int(failure), "msg": "execution unknown"})
+    async with make_client(handler) as client:
+        with pytest.raises((ExecutionUnknown, RateLimitExceeded)):
+            await client.place_market_order("TESTUSDT", "BUY", 1, "durable-test-order")
+    assert len(calls) == 1
+
+
+async def test_native_oco_uses_market_stop_and_target_with_durable_children():
+    def handler(request):
+        params = request.url.params
+        assert request.method == "POST" and request.url.path == f"{API_PREFIX}/orderList/oco"
+        assert params["aboveType"] == "TAKE_PROFIT"
+        assert params["belowType"] == "STOP_LOSS"
+        assert params["listClientOrderId"] == "native-list"
+        assert params["aboveClientOrderId"] == "native-listt"
+        assert params["belowClientOrderId"] == "native-lists"
+        return httpx.Response(200, json={"orderListId": 42})
+    async with make_client(handler) as client:
+        assert await client.place_oco("TESTUSDT", 2, 90, 110, "native-list") == {"orderListId": 42}
+
+
+async def test_order_fill_history_paginates_from_oldest_not_most_recent():
+    starts = []
+    def handler(request):
+        assert request.url.params["orderId"] == "42"
+        start = int(request.url.params["fromId"])
+        starts.append(start)
+        return httpx.Response(200, json=[{"id": value} for value in range(start, min(start+1000, 1001))])
+    async with make_client(handler) as client:
+        rows = await client.order_trades("TESTUSDT", "42")
+    assert starts == [0, 1000]
+    assert len(rows) == 1001 and rows[0]["id"] == 0
 
 
 def test_symbol_filters_parsing_and_validation():

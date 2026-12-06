@@ -33,9 +33,12 @@ def sample_symbol_info() -> object:
 class TestPositionSizing:
     def test_basic_math(self):
         rm = make_risk()
-        # balance 100, risk 0.75% => 0.75 USDT risk; SL 2% away => quote = 0.75/0.02 = 37.5
+        # The risk budget includes both adverse fills and both trading fees.
         quote = rm.position_size(100.0, entry_price=100.0, stop_loss_price=98.0)
-        assert quote == pytest.approx(37.5, rel=1e-6)
+        from app.risk.costs import proceeds_per_quote
+        loss = quote * (1 - proceeds_per_quote(100, 98, 10, 5))
+        assert loss == pytest.approx(0.75, abs=1e-8)
+        assert quote < 37.5
 
     def test_reserve_cap(self):
         rm = make_risk(risk__risk_per_trade_pct=1.0, risk__usdt_reserve_pct=20.0)
@@ -160,7 +163,7 @@ class TestEntryGates:
         rm = make_risk()
         info = sample_symbol_info()
         # tiny balance => tiny position => below minNotional 5 USDT
-        kwargs = self.base_kwargs() | {"balance_usdt": 10.0, "symbol_info": info}
+        kwargs = self.base_kwargs() | {"balance_usdt": 10.0, "equity_now": 10.0, "equity_peak": 10.0, "symbol_info": info}
         decision = rm.check_entry(**kwargs)
         assert decision.allowed is False
         assert "filter" in decision.reason.lower() or "minNotional" in decision.reason

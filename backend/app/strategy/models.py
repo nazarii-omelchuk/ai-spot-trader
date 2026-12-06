@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 from dataclasses import dataclass, field
 
 
@@ -42,6 +43,12 @@ class Signal:
     atr: float = 0.0
     timeframe: str = "5m"
     mode: str = "paper"
+    phase: str = "rejected"
+    candle_closed_at: dt.datetime | None = None
+    expires_at: dt.datetime | None = None
+    net_rr: float | None = None
+    dip_atr: float | None = None
+    strategy_state: dict[str, Any] = field(default_factory=dict)
     created_at: dt.datetime = field(
         default_factory=lambda: dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
     )

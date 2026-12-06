@@ -167,6 +167,8 @@ async def test_quantity_rounded_to_step(funded_db, engine):
     assert position.quantity == pytest.approx(9.5 * 0.999)
     trade = (await funded_db.scalars(select(Trade).where(Trade.side == "BUY"))).one()
     assert trade.quantity == pytest.approx(9.5)
+    assert position.quote_spent == pytest.approx(9.5*100.05)
+    assert (await load_paper_state(funded_db)).usdt == pytest.approx(10000-9.5*100.05)
 
 
 async def test_rejects_non_positive_inputs(funded_db, engine):
@@ -202,3 +204,47 @@ async def test_cannot_close_twice(funded_db, engine):
     assert (await funded_db.scalars(select(Position).where(Position.status == "open"))).all() == []
     with pytest.raises(ValueError, match="not open"):
         await engine.close_position(funded_db, position, market_price=105.0)
+
+
+async def test_partial_exit_preserves_wallet_and_remaining_basis(funded_db, engine):
+    from app.portfolio.manager import get_portfolio_summary
+    from app.schemas import BotSettings
+    position = await engine.open_long(funded_db, symbol="BTCUSDT", quote_amount=1000,
+        market_price=100, stop_loss=95, take_profit=110, symbol_info=None)
+    initial_qty = position.quantity
+    await engine.close_position(funded_db, position, 110, quantity=initial_qty/2)
+    assert position.status == "open"
+    assert position.remaining_cost_basis == pytest.approx(500)
+    summary = await get_portfolio_summary(funded_db, BotSettings(), {"BTCUSDT": 110})
+    assert summary.realized_pnl == pytest.approx(position.realized_pnl)
+    assert summary.unrealized_pnl == pytest.approx(initial_qty/2*110-500)
+    assert summary.total_value == pytest.approx(10000+summary.realized_pnl+summary.unrealized_pnl)
+    await engine.close_position(funded_db, position, 110)
+    assert position.status == "closed" and position.remaining_cost_basis == 0
+    assert (await load_paper_state(funded_db)).usdt == pytest.approx(10000+position.realized_pnl)
+
+
+@pytest.mark.parametrize("limits", [{"min_net_rr": 20}, {"max_risk_amount": 1}])
+async def test_actual_fill_risk_rejection_never_debits_paper_wallet(funded_db, engine, limits):
+    with pytest.raises(ValueError, match="Actual fill"):
+        await engine.open_long(funded_db, symbol="BTCUSDT", quote_amount=1000,
+            market_price=100, stop_loss=95, take_profit=110, symbol_info=None, **limits)
+    assert (await load_paper_state(funded_db)).usdt == 10000
+    assert not (await funded_db.scalars(select(Trade))).all()
+
+
+async def test_concurrent_close_serializes_across_engine_instances(funded_db, engine):
+    import asyncio
+    from app.database import SessionLocal
+    position = await engine.open_long(funded_db, symbol="BTCUSDT", quote_amount=1000,
+        market_price=100, stop_loss=95, take_profit=110, symbol_info=None)
+    async def close_once():
+        async with SessionLocal() as other:
+            cached = await other.get(Position, position.id)
+            try:
+                return await PaperEngine().close_position(other, cached, 110)
+            except ValueError as exc:
+                return str(exc)
+    results = await asyncio.gather(close_once(), close_once())
+    assert sum(isinstance(result, Position) for result in results) == 1
+    assert len((await funded_db.scalars(select(Trade).where(Trade.side == "SELL"))).all()) == 1

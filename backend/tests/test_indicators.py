@@ -137,3 +137,29 @@ def test_price_change_pct():
     series = pd.Series([100.0, 110.0, 121.0])
     assert ind.price_change_pct(series, 2) == pytest.approx(21.0)
     assert ind.price_change_pct(series, 5) is None
+
+
+def test_wilder_seed_and_recursive_updates_match_manual_reference():
+    closes = pd.Series([100., 104., 102., 105., 101., 103.])
+    # First three deltas: gains [4,0,3], losses [0,2,0].
+    gain, loss = 7 / 3, 2 / 3
+    expected = 100 - 100 / (1 + gain / loss)
+    result = ind.rsi(closes, period=3)
+    assert result.iloc[3] == pytest.approx(expected)
+    gain, loss = (gain * 2 + 0) / 3, (loss * 2 + 4) / 3
+    assert result.iloc[4] == pytest.approx(100 - 100 / (1 + gain / loss))
+    tr = pd.Series([1., 4., 7., 2., 5.])
+    average = ind._wilder_average(tr, 3)
+    assert average.iloc[2] == 4
+    assert average.iloc[3] == pytest.approx((4 * 2 + 2) / 3)
+
+
+def test_flat_rsi_is_neutral_and_indicators_are_prefix_invariant():
+    assert ind.rsi(pd.Series([100.] * 30)).iloc[-1] == 50
+    series = pd.Series([100 + i % 7 - (i % 3) for i in range(80)], dtype=float)
+    changed = series.copy()
+    changed.iloc[60:] *= 5
+    for indicator in (ind.rsi, ind.ema, lambda s, p: ind.atr(s + 1, s - 1, s, p)):
+        before = indicator(series, 14)
+        pd.testing.assert_series_equal(before.iloc[:60], indicator(changed, 14).iloc[:60])
+        pd.testing.assert_series_equal(before.iloc[:60], indicator(series.iloc[:60], 14))

@@ -1,83 +1,242 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { fetchHealth, fetchSystemStatus } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import { useAuth } from '../context/AuthContext'
+import Icon, { type IconName } from './Icon'
 
-const NAV = [
-  { to: '/', label: 'Дашборд', icon: '◆' },
-  { to: '/positions', label: 'Позиції', icon: '▤' },
-  { to: '/history', label: 'Історія', icon: '≡' },
-  { to: '/scanner', label: 'Сканер', icon: '◎' },
-  { to: '/backtest', label: 'Бектест', icon: '◂' },
-  { to: '/analytics', label: 'Аналітика', icon: '◫' },
-  { to: '/settings', label: 'Налаштування', icon: '⚙' },
+const NAV: { to: string; label: string; icon: IconName; group: string }[] = [
+  { to: '/', label: 'Огляд', icon: 'grid', group: 'ТЕРМІНАЛ' },
+  { to: '/positions', label: 'Позиції', icon: 'wallet', group: 'ТЕРМІНАЛ' },
+  { to: '/history', label: 'Історія угод', icon: 'history', group: 'ТЕРМІНАЛ' },
+  { to: '/scanner', label: 'Сканер ринку', icon: 'scan', group: 'ІНСТРУМЕНТИ' },
+  { to: '/backtest', label: 'Бектест', icon: 'flask', group: 'ІНСТРУМЕНТИ' },
+  { to: '/analytics', label: 'Аналітика', icon: 'chart', group: 'ІНСТРУМЕНТИ' },
+  { to: '/settings', label: 'Налаштування', icon: 'settings', group: 'СИСТЕМА' },
 ]
 
 export default function Layout() {
   const { username, logout } = useAuth()
   const health = usePolling(fetchHealth, 15000)
   const system = usePolling(fetchSystemStatus, 10000)
-
-  const backendOk = health.data?.status === 'ok'
-  const mode = system.data?.bot.mode ?? null
-
+  const { pathname } = useLocation()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [now, setNow] = useState(new Date())
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
+  const mainShell = useRef<HTMLDivElement>(null)
+  const focusAfterClose = useRef<HTMLElement | null>(null)
+  const lastPath = useRef(pathname)
+  useEffect(() => {
+    if (lastPath.current !== pathname && menuOpen)
+      focusAfterClose.current = document.getElementById('main-content')
+    lastPath.current = pathname
+    setMenuOpen(false)
+  }, [pathname])
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 761px)')
+    const closeOnDesktop = () => {
+      if (desktop.matches) setMenuOpen(false)
+    }
+    desktop.addEventListener('change', closeOnDesktop)
+    return () => desktop.removeEventListener('change', closeOnDesktop)
+  }, [])
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    if (!menuOpen) return
+    focusAfterClose.current = menuButton.current
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    mainShell.current?.setAttribute('inert', '')
+    sidebar.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false)
+        menuButton.current?.focus()
+      }
+      if (e.key !== 'Tab') return
+      const elements = sidebar.current?.querySelectorAll<HTMLElement>('a, button')
+      if (!elements?.length) return
+      const first = elements[0],
+        last = elements[elements.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = previous
+      mainShell.current?.removeAttribute('inert')
+      document.removeEventListener('keydown', onKey)
+      const target = window.matchMedia('(min-width: 761px)').matches
+        ? document.getElementById('main-content')
+        : focusAfterClose.current
+      target?.focus()
+    }
+  }, [menuOpen])
+  const backendOk = !health.error && health.data?.status === 'ok'
+  const mode = !system.error ? system.data?.bot.mode : null
+  const current = NAV.find((item) => item.to === pathname)
   return (
-    <div className="flex min-h-screen">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/40">
-        <div className="border-b border-zinc-800 px-5 py-4">
-          <div className="font-mono text-sm font-bold tracking-wider text-zinc-100">AI SPOT TRADER</div>
-          <div className="mt-0.5 text-[10px] uppercase tracking-widest text-zinc-600">Binance Spot Terminal</div>
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Перейти до вмісту
+      </a>
+      {menuOpen && (
+        <button
+          className="sidebar-backdrop"
+          aria-label="Закрити меню"
+          tabIndex={-1}
+          onClick={() => {
+            setMenuOpen(false)
+            menuButton.current?.focus()
+          }}
+        />
+      )}
+      <aside
+        ref={sidebar}
+        id="main-navigation"
+        className={`sidebar ${menuOpen ? 'is-open' : ''}`}
+        role={menuOpen ? 'dialog' : undefined}
+        aria-modal={menuOpen || undefined}
+        aria-label="Головна навігація"
+      >
+        <NavLink to="/" className="brand">
+          <span className="brand-mark">
+            <Icon name="activity" size={23} />
+          </span>
+          <span>
+            spot<span className="brand-light">trader</span>
+            <span className="brand-subtitle">AI TRADING TERMINAL</span>
+          </span>
+        </NavLink>
+        <button
+          className="icon-button mobile-close"
+          aria-label="Закрити меню"
+          onClick={() => {
+            setMenuOpen(false)
+            menuButton.current?.focus()
+          }}
+        >
+          <Icon name="close" />
+        </button>
+        <div className="workspace-label">
+          <span className="exchange-mark">◇</span>
+          <div>
+            Binance Spot<small>Торговий простір</small>
+          </div>
         </div>
-        <nav className="flex-1 space-y-1 px-3 py-4">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                `flex items-center gap-2 rounded px-3 py-2 text-sm ${
-                  isActive ? 'bg-emerald-500/10 text-emerald-400' : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-                }`
-              }
-            >
-              <span className="text-xs">{item.icon}</span>
-              {item.label}
-            </NavLink>
+        <nav className="sidebar-nav">
+          {['ТЕРМІНАЛ', 'ІНСТРУМЕНТИ', 'СИСТЕМА'].map((group) => (
+            <div className="nav-group" key={group}>
+              <p className="nav-group-label">{group}</p>
+              {NAV.filter((item) => item.group === group).map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/'}
+                  className={({ isActive }) => `nav-item ${isActive ? 'is-active' : ''}`}
+                >
+                  <Icon name={item.icon} size={19} />
+                  <span>{item.label}</span>
+                  <span className="nav-active-dot" />
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
-        <div className="space-y-2 border-t border-zinc-800 px-5 py-4 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-zinc-500">{username}</span>
-            <button className="text-zinc-500 hover:text-rose-400" onClick={() => void logout()}>
-              Вийти
-            </button>
+        <div className="sidebar-note">
+          <Icon name="shield" size={21} />
+          <strong>
+            {mode === 'live'
+              ? 'Live Trading'
+              : mode === 'paper'
+                ? 'Простір для практики'
+                : 'Ваш торговий простір'}
+          </strong>
+          <p>
+            {mode === 'live'
+              ? 'Активна торгівля реальними коштами.'
+              : mode === 'paper'
+                ? 'Перевіряйте стратегії в режимі Paper Trading.'
+                : 'Стан торгівлі з’явиться після з’єднання.'}
+          </p>
+          <NavLink to="/settings">
+            Налаштувати <Icon name="arrow-up-right" size={14} />
+          </NavLink>
+        </div>
+        <div className="sidebar-user">
+          <span className="user-avatar">{username?.slice(0, 1).toUpperCase() || 'T'}</span>
+          <div>
+            <strong>{username || 'Трейдер'}</strong>
+            <small>Локальний акаунт</small>
           </div>
-          <div className="font-mono text-[10px] text-zinc-700">v{system.data?.app_version ?? '…'}</div>
+          <button
+            className="icon-button"
+            title="Вийти з акаунта"
+            aria-label="Вийти з акаунта"
+            onClick={() => void logout()}
+          >
+            <Icon name="logout" size={18} />
+          </button>
         </div>
       </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3 text-xs">
+      <div ref={mainShell} className="main-shell">
+        <header className="topbar">
           <div className="flex items-center gap-3">
-            <span className={`flex items-center gap-1.5 ${backendOk ? 'text-emerald-400' : 'text-rose-400'}`}>
-              <span className={`inline-block h-1.5 w-1.5 rounded-full ${backendOk ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-              {backendOk ? 'Backend online' : 'Backend offline'}
+            <button
+              ref={menuButton}
+              className="icon-button mobile-menu"
+              aria-label="Відкрити меню"
+              aria-expanded={menuOpen}
+              aria-controls="main-navigation"
+              onClick={() => setMenuOpen(true)}
+            >
+              <Icon name="menu" />
+            </button>
+            <span className="breadcrumb-root">Термінал</span>
+            <Icon name="chevron-right" size={13} />
+            <span className="breadcrumb-current">{current?.label ?? 'Огляд'}</span>
+          </div>
+          <div className="topbar-meta">
+            <span className={`connection-label ${backendOk ? '' : 'connection-offline'}`}>
+              <span className="status-dot" />
+              {health.loading ? 'З’єднання…' : backendOk ? 'Систему підключено' : 'Немає з’єднання'}
             </span>
             {mode && (
-              <span
-                className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
-                  mode === 'live' ? 'border-rose-800 text-rose-400' : 'border-sky-800 text-sky-400'
-                }`}
-              >
-                {mode.toUpperCase()}
+              <span className={`badge ${mode === 'live' ? 'badge-danger' : 'badge-neutral'}`}>
+                <span className="status-dot" />
+                {mode === 'paper' ? 'Paper Trading' : 'Live Trading'}
               </span>
             )}
+            <span className="topbar-date">
+              {now.toLocaleDateString('uk-UA', {
+                day: 'numeric',
+                month: 'short',
+                timeZone: 'Europe/Kyiv',
+              })}
+            </span>
           </div>
-          <span className="font-mono text-zinc-600">{new Date().toISOString().slice(0, 16).replace('T', ' ')}</span>
         </header>
-
-        <main className="flex-1 overflow-y-auto px-6 py-6">
+        <main id="main-content" className="main-content" tabIndex={-1}>
           <Outlet />
         </main>
+        <footer className="app-footer">
+          <span>
+            AI Spot Trader <span className="footer-separator">/</span> Binance Spot
+          </span>
+          <span>
+            Час інтерфейсу · Київ <span className="footer-separator">/</span> v
+            {system.data?.app_version ?? '—'}
+          </span>
+        </footer>
       </div>
     </div>
   )

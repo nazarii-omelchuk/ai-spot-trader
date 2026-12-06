@@ -10,7 +10,7 @@ from app.services import runtime
 
 
 class FakeRest:
-    """Returns one batch of synthetic 5m klines (600 bars = 2+ days)."""
+    """Returns bounded, closed flat candles with complete HTF warmup."""
 
     def __init__(self, n_bars: int = 600) -> None:
         self.n_bars = n_bars
@@ -18,20 +18,21 @@ class FakeRest:
 
     async def klines(self, symbol, interval, limit=500, start_time=None, end_time=None):
         self.calls += 1
-        start = start_time or int(time.time() * 1000) - self.n_bars * 300_000
+        step = 60_000 if interval == "1m" else 300_000
+        end = end_time or int(time.time() * 1000)
+        start = start_time if start_time is not None else end // step * step - limit * step
         bars = []
         price = 100.0
-        for i in range(self.n_bars):
-            price *= 1.0012 if i % 5 in (0, 2, 4) else 0.999
+        for i in range(min(limit, (end - start + 1) // step)):
             bars.append(
                 Kline(
-                    open_time=start + i * 300_000,
+                    open_time=start + i * step,
                     open=round(price, 6),
                     high=round(price * 1.001, 6),
                     low=round(price * 0.999, 6),
                     close=round(price * 1.0005, 6),
                     volume=1000.0,
-                    close_time=start + i * 300_000 + 299_999,
+                    close_time=start + i * step + step - 1,
                     quote_volume=1_000_000.0,
                     trades=100,
                 )
@@ -62,8 +63,10 @@ async def test_backtest_run_persists_result(auth_client, fake_md):
     assert body["symbol"] == "TESTUSDT"
     assert body["name"] == "api-test"
     metrics = body["metrics"]
-    assert metrics["bars_analyzed"] == 600 - 220
-    # 600 bars = 12 4h-equivalent bars (< 50) → strategy short-circuits: no trades.
+    assert metrics["bars_analyzed"] == 288
+    # Warmup is excluded from the requested one-day evaluation interval.
+    assert body["params"]["warmup_bars"] >= 250 * 48
+    assert body["params"]["engine_version"] == "causal_ohlcv_v2"
     assert metrics["total_trades"] == 0
     assert metrics["total_return_pct"] == 0.0
     assert len(body["equity_curve"]) >= 2

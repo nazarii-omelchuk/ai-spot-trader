@@ -54,3 +54,24 @@ async def test_concurrent_writers_do_not_fail_with_locked():
             select(func.count()).select_from(ErrorLog).where(ErrorLog.source.in_(["test_a", "test_b"]))
         )
         assert count == 100
+
+
+async def test_legacy_execution_migration_preserves_cost_and_unknown_original_risk():
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.database import _ensure_sqlite_columns
+    legacy = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with legacy.begin() as conn:
+            await conn.exec_driver_sql("CREATE TABLE positions (id INTEGER PRIMARY KEY, quantity FLOAT, quote_spent FLOAT, status TEXT, pnl FLOAT, entry_price FLOAT, stop_loss FLOAT, trailing_active BOOLEAN)")
+            await conn.exec_driver_sql("CREATE TABLE trades (id INTEGER PRIMARY KEY)")
+            await conn.exec_driver_sql("INSERT INTO positions VALUES (1,2,200,'open',NULL,100,95,0),(2,3,300,'open',NULL,100,102,1),(3,4,400,'closed',25,100,95,0)")
+            await _ensure_sqlite_columns(conn)
+            await _ensure_sqlite_columns(conn)  # idempotent restart
+            rows = (await conn.exec_driver_sql("SELECT id, initial_quantity, remaining_cost_basis, realized_pnl, initial_risk FROM positions ORDER BY id")).all()
+            assert tuple(rows[0]) == (1, 2, 200, 0, 5)
+            assert tuple(rows[1]) == (2, 3, 300, 0, None)
+            assert tuple(rows[2]) == (3, 4, 0, 25, 5)
+            cols = {row[1] for row in (await conn.exec_driver_sql("PRAGMA table_info(trades)")).all()}
+            assert {"client_order_id", "fee_quote", "fee_breakdown", "realized_events"} <= cols
+    finally:
+        await legacy.dispose()

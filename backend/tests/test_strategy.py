@@ -59,7 +59,8 @@ def test_healthy_uptrend_produces_long():
     assert sig.components["trend"] == 25.0
     assert sig.stop_loss is not None and sig.take_profit is not None
     assert sig.stop_loss < sig.entry_price < sig.take_profit
-    assert sig.risk_reward == pytest.approx(2.0)
+    assert sig.risk_reward > 2.0
+    assert sig.net_rr == pytest.approx(2.0, abs=0.002)
 
 
 def test_downtrend_produces_no_signal():

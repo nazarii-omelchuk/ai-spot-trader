@@ -21,6 +21,7 @@ export interface SystemStatus {
   database: string
   bot: BotState
   binance_configured: boolean
+  binance_online: boolean
   paper_mode: boolean
   live_trading_enabled: boolean
 }
@@ -35,13 +36,28 @@ export interface RiskSettings {
 }
 
 export interface StrategySettings {
-  name: string
+  name: 'trend_momentum' | 'trend_pullback_v1'
   min_signal_score: number
   strong_signal_score: number
   entry_timeframe: string
   confirm_timeframe: string
   trend_timeframe: string
   regime_timeframe: string
+  pullback_lookback_bars: number
+  pullback_min_atr: number
+  pullback_max_atr: number
+  pullback_rsi_max: number
+  pullback_rsi_recovery: number
+  pullback_stop_atr: number
+  pullback_target_buffer_atr: number
+  signal_expiry_bars: number
+  reentry_cooldown_bars: number
+  max_holding_bars: number
+  max_entry_chase_atr: number
+  max_spread_bps: number
+  break_even_trigger_rr: number
+  trailing_start_rr: number
+  trailing_distance_atr: number
 }
 
 export interface ScannerSettings {
@@ -53,6 +69,7 @@ export interface ScannerSettings {
 export interface FeeSettings {
   maker_bps: number
   taker_bps: number
+  slippage_bps: number
 }
 
 export interface BotSettings {
@@ -204,14 +221,20 @@ export interface PositionItem {
   entry_price: number
   quote_spent: number
   fees_paid: number
+  remaining_cost_basis?: number
+  realized_pnl?: number
+  protection_status?: string
+  execution_error?: string | null
+  strategy_state?: Record<string, unknown>
   stop_loss: number | null
   take_profit: number | null
   trailing_active: boolean
   reason_open: string | null
   reason_close: string | null
   pnl: number | null
-  current_price: number
-  unrealized_pnl: number
+  current_price: number | null
+  price_available?: boolean
+  unrealized_pnl: number | null
   opened_at: string | null
   closed_at: string | null
 }
@@ -253,6 +276,16 @@ export interface ScanItem {
   timeframe: string
   price: number | null
   signal_at: string
+  mode?: string
+  strategy?: string | null
+  phase?: string | null
+  strength?: string | null
+  candle_time?: string | null
+  dip_atr?: number | null
+  entry_price?: number | null
+  stop_loss?: number | null
+  take_profit?: number | null
+  net_rr?: number | null
 }
 
 // --- Live trading mode (PHASE 7) ---

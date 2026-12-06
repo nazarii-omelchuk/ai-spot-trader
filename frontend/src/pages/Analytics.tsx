@@ -15,16 +15,15 @@ function fmt(v: number | null | undefined, digits = 2): string {
 
 interface Bucket {
   day: string
-  pnl: number
   trades: number
 }
 
-function dailyPnl(trades: TradeItem[]): Bucket[] {
+function dailyActivity(trades: TradeItem[]): Bucket[] {
   const map = new Map<string, Bucket>()
   for (const t of trades) {
     if (!t.executed_at || t.side !== 'SELL') continue
     const day = t.executed_at.slice(0, 10)
-    const bucket = map.get(day) ?? { day, pnl: 0, trades: 0 }
+    const bucket = map.get(day) ?? { day, trades: 0 }
     bucket.trades += 1
     map.set(day, bucket)
   }
@@ -38,64 +37,146 @@ export default function Analytics() {
   const equity = usePolling(async () => (await fetchPortfolioEquity(500)).items, 60000)
   const trades = usePolling(async () => (await fetchTrades(300)).items, 30000)
 
-  const points: EquityPoint[] = (equity.data ?? []).map((p) => ({ t: p.t, v: p.total }))
-  const buckets = dailyPnl(trades.data ?? [])
-  const maxAbs = Math.max(1e-9, ...buckets.map((b) => Math.abs(b.trades)))
   const s = summary.data
+  const mode = !summary.error ? s?.mode : undefined
+  const points: EquityPoint[] = mode
+    ? (equity.data ?? [])
+        .filter((point) => point.mode === mode)
+        .map((point) => ({ t: point.t, v: point.total }))
+    : []
+  const buckets = dailyActivity(
+    mode ? (trades.data ?? []).filter((trade) => trade.mode === mode) : [],
+  )
+  const maxAbs = Math.max(1e-9, ...buckets.map((b) => Math.abs(b.trades)))
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-lg font-semibold text-zinc-100">Аналітика</h1>
-        <p className="text-xs text-zinc-500">
-          Крива балансу, активність за днями та агрегати портфеля (paper-режим)
-        </p>
+      <header className="page-header">
+        <div>
+          <div className="page-eyebrow">Ефективність стратегії</div>
+          <h1 className="page-title">Аналітика портфеля</h1>
+          <p className="page-description">
+            Прибутковість, динаміка балансу та ваша торгова активність.
+          </p>
+        </div>
+        {mode ? (
+          <span className="badge badge-neutral">{mode.toUpperCase()} · USDT</span>
+        ) : (
+          <span className="text-xs text-zinc-500" role="status">
+            {summary.loading ? 'Перевіряємо режим…' : 'Режим не підтверджено'}
+          </span>
+        )}
       </header>
+
+      {summary.error && (
+        <div className="feedback-error" role="alert">
+          {summary.error}
+          {s && ' · Показано останні отримані показники.'}
+          <button className="ml-3 underline" onClick={summary.refresh}>
+            Спробувати ще
+          </button>
+        </div>
+      )}
 
       <section className="grid grid-cols-2 gap-4 md:grid-cols-4">
         {[
           { label: 'ROI', value: `${fmt(s?.roi_pct)}%`, cls: pnlColor(s?.roi_pct) },
-          { label: 'Реалізований PnL', value: fmt(s?.realized_pnl), cls: pnlColor(s?.realized_pnl) },
+          {
+            label: 'Реалізований PnL',
+            value: fmt(s?.realized_pnl),
+            cls: pnlColor(s?.realized_pnl),
+          },
           { label: 'PnL 7д', value: fmt(s?.pnl_7d), cls: pnlColor(s?.pnl_7d) },
           { label: 'PnL 30д', value: fmt(s?.pnl_30d), cls: pnlColor(s?.pnl_30d) },
           { label: 'Win rate', value: `${fmt(s?.win_rate_pct, 1)}%`, cls: 'text-zinc-100' },
           { label: 'Max drawdown', value: `${fmt(s?.max_drawdown_pct)}%`, cls: 'text-amber-400' },
-          { label: 'Закритих угод', value: String(s?.total_trades ?? 0), cls: 'text-zinc-100' },
+          { label: 'Закритих угод', value: s ? String(s.total_trades) : '—', cls: 'text-zinc-100' },
           { label: 'Початковий баланс', value: fmt(s?.initial_balance), cls: 'text-zinc-100' },
         ].map((m) => (
-          <div key={m.label} className="card px-3 py-2">
+          <div key={m.label} className="card">
             <div className="stat-label">{m.label}</div>
-            <div className={`mt-1 font-mono text-sm ${m.cls}`}>{m.value}</div>
+            <div className={`mt-3 font-mono text-2xl font-medium tracking-tight ${m.cls}`}>
+              {m.value}
+            </div>
           </div>
         ))}
       </section>
 
       <section className="card p-4">
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-zinc-200">Крива балансу</h2>
-          <span className="font-mono text-[10px] text-zinc-600">{equity.data?.length ?? 0} снапшотів</span>
+        <div className="panel-heading">
+          <h2>Динаміка балансу</h2>
+          <span className="badge badge-neutral">USDT</span>
         </div>
-        <EquityChart points={points} emptyText="снапшоти з'являться після роботи бота" />
+        {equity.error && (
+          <div className="feedback-error mb-4" role="alert">
+            {equity.error}
+          </div>
+        )}
+        {!mode ? (
+          <div className="empty-state">
+            {summary.loading
+              ? 'Завантажуємо параметри портфеля…'
+              : 'Графік буде доступний після підтвердження режиму портфеля.'}
+          </div>
+        ) : equity.loading ? (
+          <div className="empty-state">Завантажуємо історію балансу…</div>
+        ) : (
+          (equity.data || !equity.error) && (
+            <EquityChart
+              points={points}
+              emptyText={`Історії балансу для ${mode.toUpperCase()} поки недостатньо. Вона з’явиться після роботи бота.`}
+            />
+          )
+        )}
       </section>
 
       <section className="card p-4">
-        <h2 className="mb-3 text-sm font-semibold text-zinc-200">Активність за днями (SELL-угоди)</h2>
-        {buckets.length === 0 ? (
-          <div className="text-xs text-zinc-600">поки немає закритих позицій</div>
+        <div className="panel-heading">
+          <h2>Торгова активність</h2>
+          <span className="badge badge-neutral">Продажі за днями</span>
+        </div>
+        {trades.error && (
+          <div className="feedback-error mb-4" role="alert">
+            {trades.error}
+          </div>
+        )}
+        {!mode ? (
+          <div className="empty-state">
+            {summary.loading
+              ? 'Завантажуємо параметри портфеля…'
+              : 'Активність буде доступна після підтвердження режиму портфеля.'}
+          </div>
+        ) : trades.loading ? (
+          <div className="empty-state">Завантажуємо активність…</div>
+        ) : buckets.length === 0 ? (
+          !trades.error && (
+            <div className="empty-state">Графік з’явиться після першого виконаного продажу.</div>
+          )
         ) : (
-          <div className="flex h-32 items-end gap-1">
+          <div className="flex h-44 items-end gap-2 border-b border-zinc-800 pb-0">
             {buckets.map((b) => (
-              <div key={b.day} className="group relative flex-1" title={`${b.day}: ${b.trades} угод`}>
+              <div
+                key={b.day}
+                className="group relative flex h-full flex-1 items-end"
+                title={`${b.day}: ${b.trades} угод`}
+              >
                 <div
-                  className="w-full rounded-t bg-sky-500/60 group-hover:bg-sky-400"
+                  className="w-full rounded-t-md bg-lime-300/50 transition-colors group-hover:bg-lime-300"
                   style={{ height: `${(b.trades / maxAbs) * 100}%`, minHeight: 2 }}
                 />
               </div>
             ))}
           </div>
         )}
-        <p className="mt-2 text-[10px] text-zinc-600">
-          PnL на день доступний у розділі Портфель на Дашборді (реалізований / сьогодні / 7д / 30д)
+        {buckets.length > 0 && (
+          <div className="mt-3 flex justify-between text-xs text-zinc-400">
+            <span>{buckets[0].day}</span>
+            <span>{buckets[buckets.length - 1].day}</span>
+          </div>
+        )}
+        <p className="mt-4 text-xs leading-relaxed text-zinc-500">
+          Кількість продажів для поточного режиму серед останніх 300 ордерів, до 30 активних днів.
+          Прибуток за 7 і 30 днів — у показниках вище.
         </p>
       </section>
     </div>
